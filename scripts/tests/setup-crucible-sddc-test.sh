@@ -263,12 +263,20 @@ out=$(run 'vc_write crucible-test-a vm.create -pool /DC/host/Cl/Resources/Prod -
 [[ "$out" != *RAN* ]] || fail "vc_write ran with another pool"
 for call in 'crucible-dev/caster/iso/x.iso datastore.rm -ds prodDatastore crucible-dev/caster/iso/x.iso' \
             'crucible-test-a vm.create -pool=/prod/pool -folder "$SDDC_VM_FOLDER" crucible-test-a' \
-            'crucible-dev/caster/iso/x.iso datastore.rm -ds=prodDatastore crucible-dev/caster/iso/x.iso'; do
+            'crucible-dev/caster/iso/x.iso datastore.rm -ds=prodDatastore crucible-dev/caster/iso/x.iso' \
+            'crucible-dev/caster/iso/x.iso datastore.rm --ds prodDatastore crucible-dev/caster/iso/x.iso' \
+            'crucible-test-a vm.create --pool /prod/pool crucible-test-a' \
+            'crucible-dev/caster/iso/x.iso datastore.rm crucible-dev/caster/iso/x.iso'; do
     out=$(run "DRY_RUN=1; vc_write $call; echo RAN") || true
     [[ "$out" != *RAN* ]] || fail "vc_write allowed: $call"
 done
 out=$(run 'DRY_RUN=1; vc_write crucible-test-a vm.power -on "$SDDC_VM_FOLDER/crucible-test-a" && echo RAN'); [[ "$out" == *RAN* ]] || fail "vc_write refused a matching call: $out"
-pass "vc_write refuses when its govc arguments aren't the object it checked"
+mkdir -p "$WORK/envbin"; rm -f "$FAKE/env"
+printf '#!/usr/bin/env bash\nenv | grep -E "^GOVC_" | cut -d= -f1 > "$FAKE/env"\n' > "$WORK/envbin/govc"; chmod +x "$WORK/envbin/govc"
+PATH="$WORK/envbin:$PATH" GOVC_DATASTORE=prodDatastore GOVC_RESOURCE_POOL=/prod/pool GOVC_FOLDER=/prod GOVC_NETWORK=prod run 'govc_run about' > /dev/null
+grep -q '^GOVC_URL$' "$FAKE/env" || fail "the environment check did not reach govc"
+! grep -qE '^GOVC_(DATASTORE|RESOURCE_POOL|FOLDER|HOST|NETWORK)$' "$FAKE/env" || fail "govc saw defaults from the environment: $(tr '\n' ' ' < "$FAKE/env")"
+pass "vc_write refuses when its govc arguments aren't the object it checked, and govc ignores environment defaults"
 
 out=$(SDDC_DS_DIR=other-dir run 'check_sandbox_overrides; echo "fails=$FAILS"'); [[ "$out" == *"SDDC_DS_DIR is overridden"* && "$out" == *"fails=0"* ]] || fail "no warning for an overridden SDDC_DS_DIR: $out"
 out=$(POOL=SDDC-Datacenter/Cluster-1/CMU-Testing run 'check_sandbox_overrides'); [[ -z "$out" ]] || fail "warned with the defaults: $out"

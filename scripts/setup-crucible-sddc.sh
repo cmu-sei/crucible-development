@@ -155,7 +155,9 @@ load_vcenter() {
 govc_run() { # runs govc with the profile login; the password is not echoed or logged
     local f="$PROFILE_DIR/player-vm-api.conf" pw
     pw=$(conf_get "$f" Vsphere__Hosts__0__Password)
-    GOVC_URL="https://$VC_HOST/sdk" GOVC_USERNAME="$VC_USER" GOVC_PASSWORD="$pw" GOVC_INSECURE=1 govc "$@"
+    # defaults from the caller's environment would apply to any object a command leaves unnamed, so clear them
+    env -u GOVC_DATASTORE -u GOVC_RESOURCE_POOL -u GOVC_FOLDER -u GOVC_HOST -u GOVC_NETWORK \
+        GOVC_URL="https://$VC_HOST/sdk" GOVC_USERNAME="$VC_USER" GOVC_PASSWORD="$pw" GOVC_INSECURE=1 govc "$@"
 }
 
 # A path with . or .. components, or an empty one, could resolve outside the prefix it starts with. Backslashes count
@@ -194,6 +196,7 @@ check_write_args() { # check_write_args <label> <govc args...>
     for a in "$@"; do
         case "$a" in   # the checks below read a flag's value from the next argument, so -flag=value must not slip past
             -pool=*|-folder=*|-ds=*) die "refusing govc $1: write '${a%%=*} <value>', not '$a'" ;;
+            --*) die "refusing govc $1: use single-dash flags ('${a#-}'), which this check reads" ;;
         esac
         case "$prev" in
             -pool) [[ "$a" == "$SDDC_GOVC_POOL" ]] || die "refusing govc $1: -pool '$a' is not the sandbox pool" ;;
@@ -204,6 +207,11 @@ check_write_args() { # check_write_args <label> <govc args...>
         prev="$a"
     done
     [[ $found -eq 1 ]] || die "refusing govc $1: none of its arguments is the checked object '$target'"
+    # without -ds a datastore write would fall back to a default datastore
+    if [[ "$1" == datastore.* ]]; then
+        local has_ds=0; for a in "$@"; do [[ "$a" == -ds ]] && has_ds=1; done
+        [[ $has_ds -eq 1 ]] || die "refusing govc $1: it has no -ds"
+    fi
 }
 
 vc_write() { # vc_write <sandbox-object> <govc args...>
