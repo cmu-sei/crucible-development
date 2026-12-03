@@ -163,7 +163,8 @@ builds the sandbox:
 
 Add `--dry-run` to print every vCenter and API write instead of making it. The pool,
 datastore folder and VM folder are `SDDC_POOL`, `SDDC_DS_DIR` and `SDDC_VM_FOLDER`; see
-the script header for the defaults. Setup needs `govc`.
+the script header for the defaults. Setup needs `govc`. The script's guards have tests that
+use a fake `govc`: `scripts/tests/setup-crucible-sddc-test.sh`.
 
 Preflight fails unless `topomojo.conf` keeps TopoMojo inside the sandbox:
 
@@ -175,7 +176,9 @@ Preflight fails unless `topomojo.conf` keeps TopoMojo inside the sandbox:
 | `Core__ConsoleHost` | With the default `querystring` ticket handler: the console proxy, the same host as `RewriteHost__RewriteHostUrl` in `player-vm-api.conf`. Without it, TopoMojo consoles point at private ESXi addresses and time out. |
 
 `clean` deletes files only under `<SDDC_DS_DIR>/caster`, never under
-`<SDDC_DS_DIR>/topomojo`, which TopoMojo manages. On vSAN each VM's home folder is a
+`<SDDC_DS_DIR>/topomojo`, which TopoMojo manages. It refuses a state file made on another
+vCenter or datastore, and destroys a VM only when its UUID matches the one setup recorded
+and all its disks are in its own folder. On vSAN each VM's home folder is a
 separate folder at the datastore root, named after the VM; deleting the VM removes it.
 Keep large ISO libraries out of the sandbox folder, which shares one vSAN object's
 space limit.

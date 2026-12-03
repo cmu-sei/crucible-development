@@ -28,7 +28,7 @@
 #
 # Env: the name of a profile directory under Crucible.AppHost/resources/api/config/local/
 #
-# Seed content (public images, checksums verified):
+# Seed content (public images, checksums verified; TinyCore's is pinned here):
 #   crucible-test-tinycore   TinyCore ISO (24 MB) on a small VM: fast console/deploy tests
 #   crucible-test-ubuntu     Ubuntu 24.04 cloud image OVA, marked as a template: OVA import/clone tests
 # Networks: nothing is created. TopoMojo makes its own per-workspace NSX segments at runtime through its Pod__Uplink and
@@ -37,6 +37,9 @@
 # Needs: curl, jq, govc (for anything that touches vCenter), node >= 22 (console check).
 # --dry-run prints every vCenter and API write instead of making it. Never prints passwords or tokens.
 # The vCenter login is read from the profile file when you run this and handed to govc through its environment.
+# The state file (scripts/sddc/.state-<env>.json) records the vCenter and datastore setup used; clean refuses to run
+# against any other, and destroys a VM only when its UUID still matches and all its disks are in its own folder.
+# Tests: scripts/tests/setup-crucible-sddc-test.sh (fake govc, no vCenter needed).
 # ============================================================
 set -euo pipefail
 
@@ -52,8 +55,10 @@ TOPO_API="${TOPO_API:-http://localhost:5000}"
 CONSOLE_UI="${CONSOLE_UI:-http://localhost:4305}"
 VM_UI="${VM_UI:-http://localhost:4303}"
 
-SDDC_POOL="${SDDC_POOL:-SDDC-Datacenter/Cluster-1/CMU-Testing}"
-SDDC_GOVC_POOL="${SDDC_GOVC_POOL:-/SDDC-Datacenter/host/Cluster-1/Resources/CMU-Testing}"  # inventory path, for govc
+SDDC_POOL="${SDDC_POOL:-SDDC-Datacenter/Cluster-1/CMU-Testing}"   # <datacenter>/<cluster>/<pool>, like TopoMojo's Pod__PoolPath
+# govc needs the inventory path of the same pool, so it is derived and can't drift from SDDC_POOL
+_pool_rest=${SDDC_POOL#*/}
+SDDC_GOVC_POOL="/${SDDC_POOL%%/*}/host/${_pool_rest%%/*}/Resources/${_pool_rest#*/}"
 SDDC_DS_DIR="${SDDC_DS_DIR:-crucible-dev}"
 SDDC_VM_NETWORK="${SDDC_VM_NETWORK:-none}"   # seed VMs attach here; govc needs a network name, and "none" is an unconnected standard network
 SDDC_CASTER_DIR="$SDDC_DS_DIR/caster"   # seed ISOs and Caster runs; the only datastore path clean/reset may delete from
@@ -63,8 +68,10 @@ CACHE_DIR="${SDDC_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/crucible-sddc}"
 
 UBUNTU_BASE="https://cloud-images.ubuntu.com/releases/24.04/release"
 UBUNTU_OVA="ubuntu-24.04-server-cloudimg-amd64.ova"
-TINYCORE_URL="http://tinycorelinux.net/15.x/x86/release/TinyCore-current.iso"
-TINYCORE_MD5_URL="http://tinycorelinux.net/15.x/x86/release/TinyCore-15.0.iso.md5.txt"
+# The host serves only plain http, so the checksum is pinned here rather than downloaded next to the ISO.
+TINYCORE_ISO="TinyCore-15.0.iso"
+TINYCORE_URL="http://tinycorelinux.net/15.x/x86/release/$TINYCORE_ISO"
+TINYCORE_SHA256="c1d8dbf7e93de0a9de256e9d3e77e7c1a4c8c07507bf60445904ad51cc12ca2a"
 NAME_TINYCORE="crucible-test-tinycore"
 NAME_UBUNTU="crucible-test-ubuntu"
 
@@ -72,7 +79,7 @@ DRY_RUN=0
 FAILS=0
 TOKEN=""
 
-usage() { sed -n '2,/^# =====/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | grep '^#' | grep -v '^# =====' | sed 's/^# \{0,1\}//'; }
 
 ok()   { printf '  ok    %s\n' "$*"; }
 warn() { printf '  warn  %s\n' "$*"; }
@@ -98,6 +105,7 @@ parse_args() {
         esac
         shift
     done
+    [[ "$SDDC_POOL" =~ ^[^/]+/[^/]+/[^/].*$ ]] || die "SDDC_POOL must be <datacenter>/<cluster>/<pool>, got '$SDDC_POOL'"
     PROFILE_DIR="$REPO_ROOT/Crucible.AppHost/resources/api/config/local/$ENV_NAME"
     SETTINGS_FILE="$REPO_ROOT/Crucible.AppHost/appsettings.Development.json"
     [[ -d "$PROFILE_DIR" ]] || die "no profile directory for env '$ENV_NAME' (expected ${PROFILE_DIR#$REPO_ROOT/})"
@@ -110,7 +118,7 @@ need_tools() {
     command -v jq >/dev/null || die "jq is required"
 }
 
-http_code() { curl -sk -m 15 -o /dev/null -w '%{http_code}' "$@" 2>/dev/null || echo 000; }
+http_code() { local c; c=$(curl -sk -m 15 -o /dev/null -w '%{http_code}' "$@" 2>/dev/null) || true; echo "${c:-000}"; }
 
 # ------------------------------------------------------------
 # vCenter access (govc). The login comes from the player-vm-api profile and lives only in govc's environment.
@@ -132,9 +140,13 @@ govc_run() { # runs govc with the profile login; the password is not echoed or l
     GOVC_URL="https://$VC_HOST/sdk" GOVC_USERNAME="$VC_USER" GOVC_PASSWORD="$pw" GOVC_INSECURE=1 govc "$@"
 }
 
+# A path with . or .. components, or an empty one, could resolve outside the prefix it starts with.
+has_traversal() { [[ "/$1/" == *"/../"* || "/$1/" == *"/./"* || "$1" == *"//"* ]]; }
+
 # The guard: every vCenter WRITE names the sandbox object it touches, and it must be inside the sandbox.
 assert_sandbox() { # assert_sandbox <vm folder path | datastore dir path | vm name>
     local p="$1"
+    has_traversal "$p" && die "refusing to touch '$p': . and .. path components are not allowed"
     case "$p" in
         "$SDDC_VM_FOLDER"|"$SDDC_VM_FOLDER"/*|"$SDDC_DS_DIR"|"$SDDC_DS_DIR"/*|crucible-test-*|"$SDDC_POOL"|"$SDDC_GOVC_POOL") return 0 ;;
     esac
@@ -144,6 +156,7 @@ assert_sandbox() { # assert_sandbox <vm folder path | datastore dir path | vm na
 # Level 2, for deletes only: writes may go anywhere under the sandbox root, but a delete must be inside the caster
 # sub-folder, and never inside the topomojo one (TopoMojo manages those disks itself).
 assert_deletable() { # assert_deletable <datastore path>
+    has_traversal "$1" && die "refusing to delete '$1': . and .. path components are not allowed"
     case "$1" in
         "$SDDC_TOPO_DIR"|"$SDDC_TOPO_DIR"/*) die "refusing to delete '$1': TopoMojo manages everything under $SDDC_TOPO_DIR" ;;
         "$SDDC_CASTER_DIR"/*) return 0 ;;
@@ -160,7 +173,7 @@ vc_write() { # vc_write <sandbox-object> <govc args...>
 }
 
 vc_read() { # read-only govc; skipped in dry-run
-    if [[ $DRY_RUN -eq 1 ]]; then printf '  dry   govc %s\n' "$*"; return 1; fi
+    if [[ $DRY_RUN -eq 1 ]]; then printf '  dry   govc %s\n' "$*" >&2; return 1; fi
     [[ $HAVE_GOVC -eq 1 ]] || return 1
     govc_run "$@" 2>/dev/null
 }
@@ -199,8 +212,22 @@ api_write() {
 # state: what setup created, so clean removes only that
 # ------------------------------------------------------------
 state_get() { [[ -f "$STATE_FILE" ]] && jq -r "$1" "$STATE_FILE" 2>/dev/null || true; }
-state_init() { mkdir -p "$(dirname "$STATE_FILE")"; [[ -f "$STATE_FILE" ]] || printf '{"viewId":"","vms":[],"files":[]}\n' > "$STATE_FILE"; }
+state_init() { mkdir -p "$(dirname "$STATE_FILE")"; [[ -f "$STATE_FILE" ]] || printf '{"vcHost":"","dsName":"","viewId":"","vms":[],"files":[]}\n' > "$STATE_FILE"; }
 state_update() { [[ $DRY_RUN -eq 1 ]] && return 0; local tmp; tmp=$(mktemp); jq "$@" "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"; }
+
+# The state's objects live on one vCenter and datastore. Acting on it against another (a regenerated profile, say)
+# could delete someone else's VM or file of the same name, so refuse. setup records the target the first time.
+check_state_target() { # check_state_target <setup|clean>
+    local vc ds
+    vc=$(state_get '.vcHost // empty'); ds=$(state_get '.dsName // empty')
+    if [[ -z "$vc" || -z "$ds" ]]; then
+        [[ "$1" == setup ]] || die "the state for $ENV_NAME records no vCenter or datastore (an older version made it); run setup once to record them"
+        state_update --arg v "$VC_HOST" --arg d "$DS_NAME" '.vcHost=$v | .dsName=$d'
+        return 0
+    fi
+    [[ "$vc" == "$VC_HOST" ]] || die "the state for $ENV_NAME was made on vCenter $vc, but the profile now points at $VC_HOST; refusing"
+    [[ "$ds" == "$DS_NAME" ]] || die "the state for $ENV_NAME was made on datastore $ds, but the profile now uses $DS_NAME; refusing"
+}
 
 # ------------------------------------------------------------
 # preflight
@@ -242,17 +269,20 @@ check_player_vm_profile() {
 # TopoMojo's network cleanup deletes every tagged network whose tag has no VM in THIS instance. On a shared SDDC that
 # means production networks unless the dev tenant is non-hex.
 check_topomojo_profile() {
-    local f="$PROFILE_DIR/topomojo.conf" tenant store
+    local f="$PROFILE_DIR/topomojo.conf" tenant store rel hv
     [[ -f "$f" ]] || { warn "no topomojo.conf for $ENV_NAME (TopoMojo not configured)"; return; }
-    [[ "$(conf_get "$f" Pod__Type)" == "Vsphere" ]] || { ok "topomojo.conf is not vSphere; skipping safety checks"; return; }
+    # TopoMojo uses vSphere whenever Pod__Url is set and Pod__HypervisorType isn't Proxmox; Pod__Type plays no part
+    hv=$(conf_get "$f" Pod__HypervisorType)
+    if [[ -z "$(conf_get "$f" Pod__Url)" || "${hv,,}" == proxmox ]]; then ok "TopoMojo does not use vSphere in this profile; skipping its safety checks"; return 0; fi
     tenant=$(conf_get "$f" Core__Tenant)
     if [[ "$tenant" =~ ^[g-z]+$ ]]; then ok "TopoMojo Core__Tenant='$tenant' (non-hex, network cleanup stays off production)"
     else bad "TopoMojo Core__Tenant is '${tenant:-unset}'. It must be lowercase letters g-z only, or Clean() can delete production port groups/segments"; fi
     [[ "$(conf_get "$f" Pod__PoolPath)" == "$SDDC_POOL" ]] && ok "TopoMojo pool is the sandbox pool" \
         || bad "TopoMojo Pod__PoolPath is '$(conf_get "$f" Pod__PoolPath)', not the sandbox pool '$SDDC_POOL'"
     for k in Pod__VmStore Pod__DiskStore Pod__IsoStore; do
-        store=$(conf_get "$f" "$k")
-        [[ "$store" == *"] $SDDC_TOPO_DIR" || "$store" == *"] $SDDC_TOPO_DIR/"* ]] && ok "$k is inside the sandbox ($store)" \
+        store=$(conf_get "$f" "$k"); rel=${store#"[$DS_NAME] "}
+        [[ "$store" == "[$DS_NAME] "* ]] && ! has_traversal "$rel" && [[ "$rel" == "$SDDC_TOPO_DIR" || "$rel" == "$SDDC_TOPO_DIR/"* ]] \
+            && ok "$k is inside the sandbox ($store)" \
             || bad "$k is '$store'; it must be '[$DS_NAME] $SDDC_TOPO_DIR' so TopoMojo's disks and ISOs stay out of production folders"
     done
     if [[ "$(conf_get "$f" Pod__IsNsxNetwork)" == "true" ]]; then
@@ -277,6 +307,7 @@ check_topomojo_profile() {
         else ok "TopoMojo Core__ConsoleHost=$chost"; fi
     fi
     [[ "$(conf_get "$f" Core__Expirations__DryRun)" == "true" ]] && warn "Core__Expirations__DryRun is true; expirations will not really delete sandbox VMs"
+    return 0
 }
 
 check_caster_profile() {
@@ -344,12 +375,10 @@ verify_sha256() { # verify_sha256 <file> <SHA256SUMS url> <name in sums>
     ok "checksum verified: $3"
 }
 
-verify_md5() { # verify_md5 <file> <md5 file url>
+verify_pinned_sha256() { # verify_pinned_sha256 <file> <sha256>
     [[ $DRY_RUN -eq 1 ]] && return 0
-    local want got
-    want=$(curl -fsL -m 60 "$2" | awk '{print $1}' | head -1)
-    got=$(md5sum "$1" | awk '{print $1}')
-    [[ -n "$want" && "$want" == "$got" ]] || { rm -f "$1"; die "checksum mismatch for $(basename "$1") (deleted the download)"; }
+    local got; got=$(sha256sum "$1" | awk '{print $1}')
+    [[ "$got" == "$2" ]] || { rm -f "$1"; die "checksum mismatch for $(basename "$1") (deleted the download)"; }
     ok "checksum verified: $(basename "$1")"
 }
 
@@ -357,8 +386,41 @@ verify_md5() { # verify_md5 <file> <md5 file url>
 # sandbox build
 # ------------------------------------------------------------
 # govc vm.info exits 0 for a VM that does not exist (and prints nothing), so test its output, not its status.
-vm_exists() { local out; out=$(vc_read vm.info "$SDDC_VM_FOLDER/$1") || return 1; [[ -n "$out" ]]; }
-vm_uuid() { vc_read object.collect -s "$SDDC_VM_FOLDER/$1" config.uuid || true; }
+# A failed read stops the script: treating an unreadable VM as missing would let clean drop it from the state.
+vm_exists() {
+    [[ $DRY_RUN -eq 1 ]] && return 1
+    [[ $HAVE_GOVC -eq 1 ]] || die "govc is not installed"
+    local out; out=$(govc_run vm.info "$SDDC_VM_FOLDER/$1" 2>/dev/null) || die "could not read $1 from vCenter"
+    [[ -n "$out" ]]
+}
+vm_prop() { vc_read object.collect -s "$SDDC_VM_FOLDER/$1" "$2" || true; }   # vm_prop <vm> <property>
+vm_uuid() { local u; u=$(vm_prop "$1" config.uuid); echo "${u,,}"; }
+
+# vm.destroy also deletes every disk attached to the VM. Refuse unless each disk is in the VM's own home folder, so a
+# disk attached from the topomojo folder (or anywhere else) never goes with it.
+assert_disks_own() { # assert_disks_own <vm>
+    [[ $DRY_RUN -eq 1 ]] && return 0
+    local vmx home disk
+    vmx=$(vm_prop "$1" config.files.vmPathName)
+    [[ "$vmx" == "["*"/"* ]] || die "could not read the home folder of $1; not destroying it"
+    home="${vmx%/*}/"
+    while IFS= read -r disk; do
+        [[ -n "$disk" ]] || continue
+        [[ "$disk" == "$home"* && "${disk#"$home"}" != */* ]] \
+            || die "refusing to destroy $1: its disk '$disk' is outside its own folder ($home); detach the disk first"
+    done < <(vc_read device.info -json -vm "$SDDC_VM_FOLDER/$1" \
+        | jq -r '(.devices // .Devices // [])[] | select((.type // .Type) == "VirtualDisk") | (.backing.fileName // .Backing.FileName // "")')
+}
+
+ensure_powered_on() { # ensure_powered_on <vm>
+    [[ "$(vm_prop "$1" runtime.powerState)" == poweredOn ]] && return 0
+    vc_write "$1" vm.power -on "$SDDC_VM_FOLDER/$1" && return 0
+    bad "could not power on $1"; return 1
+}
+
+record_vm() { # record_vm <vm>: remember the VM and the UUID it was created with
+    state_update --arg n "$1" --arg u "$(vm_uuid "$1")" '.vms |= (map(select(.name != $n)) + [{"name":$n,"uuid":$u}])'
+}
 
 build_sandbox() {
     printf '\nSandbox in %s\n' "$SDDC_POOL"
@@ -373,19 +435,20 @@ build_sandbox() {
     ok "folders ready"
 
     # TinyCore: an empty small VM booting the ISO
-    local iso="$CACHE_DIR/TinyCore-current.iso"
-    fetch "$TINYCORE_URL" "$iso"; [[ -s "$iso" ]] && verify_md5 "$iso" "$TINYCORE_MD5_URL"
-    # an ISO attached to a running VM is locked, so upload only when it is not already there
-    vc_read datastore.ls -ds "$DS_NAME" "$SDDC_CASTER_DIR/iso/TinyCore-current.iso" >/dev/null || \
-    vc_write "$SDDC_CASTER_DIR/iso/TinyCore-current.iso" datastore.upload -ds "$DS_NAME" "$iso" "$SDDC_CASTER_DIR/iso/TinyCore-current.iso"
-    state_update --arg p "$SDDC_CASTER_DIR/iso/TinyCore-current.iso" '.files += [$p] | .files |= unique'
+    local iso="$CACHE_DIR/$TINYCORE_ISO" ds_iso="$SDDC_CASTER_DIR/iso/$TINYCORE_ISO"
+    fetch "$TINYCORE_URL" "$iso"; [[ -s "$iso" ]] && verify_pinned_sha256 "$iso" "$TINYCORE_SHA256"
+    # An ISO attached to a running VM is locked, so upload only when it isn't there. Record it for deletion only when
+    # this run uploaded it: one already there may belong to another profile's sandbox.
+    if ! vc_read datastore.ls -ds "$DS_NAME" "$ds_iso" >/dev/null; then
+        vc_write "$ds_iso" datastore.upload -ds "$DS_NAME" "$iso" "$ds_iso"
+        state_update --arg p "$ds_iso" '.files += [$p] | .files |= unique'
+    fi
     if ! vm_exists "$NAME_TINYCORE"; then
         vc_write "$NAME_TINYCORE" vm.create -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" \
-            -c 1 -m 256 -g otherLinux64Guest -net "$SDDC_VM_NETWORK" -on=false -disk 1GB -iso "[$DS_NAME] $SDDC_CASTER_DIR/iso/TinyCore-current.iso" "$NAME_TINYCORE"
-        state_update --arg n "$NAME_TINYCORE" '.vms += [{"name":$n}] | .vms |= unique_by(.name)'
+            -c 1 -m 256 -g otherLinux64Guest -net "$SDDC_VM_NETWORK" -on=false -disk 1GB -iso "[$DS_NAME] $ds_iso" "$NAME_TINYCORE"
+        record_vm "$NAME_TINYCORE"
     fi
-    vc_write "$NAME_TINYCORE" vm.power -on "$SDDC_VM_FOLDER/$NAME_TINYCORE" || true
-    ok "$NAME_TINYCORE ready"
+    if ensure_powered_on "$NAME_TINYCORE"; then ok "$NAME_TINYCORE ready"; fi
 
     # Ubuntu: OVA import, marked as a template
     local ova="$CACHE_DIR/$UBUNTU_OVA"
@@ -398,7 +461,7 @@ build_sandbox() {
         # The OVA's NIC needs a network every host can see; a failed import is a warning, not a stop, because the
         # TinyCore VM is enough for console and firmware tests. Set SDDC_VM_NETWORK to a network the hosts share.
         if vc_write "$NAME_UBUNTU" import.ova -options "$opts" -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" -name "$NAME_UBUNTU" "$ova"; then
-            state_update --arg n "$NAME_UBUNTU" '.vms += [{"name":$n}] | .vms |= unique_by(.name)'
+            record_vm "$NAME_UBUNTU"
             vc_write "$NAME_UBUNTU" vm.markastemplate "$SDDC_VM_FOLDER/$NAME_UBUNTU"
             ok "$NAME_UBUNTU ready (template)"
         else
@@ -444,12 +507,14 @@ register_vm() { # register_vm <name> <uuid>
     api GET "$VM_API/api/vms/$uuid"
     if [[ "$API_CODE" == 200 ]]; then
         ok "$name already registered"
-        return
+    else
+        api_write POST "$VM_API/api/vms" "$(jq -nc --arg id "$uuid" --arg n "$name" --arg t "$TEAM_ID" --arg u "$CONSOLE_UI/vm/$uuid/console" \
+            '{id:$id,name:$n,url:$u,teamIds:[$t],embeddable:true}')"
+        [[ "$API_CODE" =~ ^2 ]] || { bad "$name registration failed (HTTP $API_CODE): ${API_BODY:0:160}"; return 0; }
+        ok "registered $name"
     fi
-    api_write POST "$VM_API/api/vms" "$(jq -nc --arg id "$uuid" --arg n "$name" --arg t "$TEAM_ID" --arg u "$CONSOLE_UI/vm/$uuid/console" \
-        '{id:$id,name:$n,url:$u,teamIds:[$t],embeddable:true}')"
-    [[ "$API_CODE" =~ ^2 ]] && ok "registered $name" || bad "$name registration failed (HTTP $API_CODE): ${API_BODY:0:160}"
-    state_update --arg n "$name" --arg u "$uuid" '(.vms[] | select(.name==$n)).uuid = $u'
+    # recorded even when it was already registered, so clean also removes a row an earlier state made
+    state_update --arg n "$name" --arg u "$uuid" '(.vms[] | select(.name==$n)) |= (.registered = true | .uuid = (if (.uuid // "") == "" then $u else .uuid end))'
 }
 
 register_player() {
@@ -460,7 +525,7 @@ register_player() {
     local name uuid
     for name in "$NAME_TINYCORE"; do   # the template is not a running VM, so only the ISO VM has a console
         uuid=$(vm_uuid "$name")
-        if [[ -n "$uuid" ]]; then register_vm "$name" "${uuid,,}"
+        if [[ -n "$uuid" ]]; then register_vm "$name" "$uuid"
         elif [[ $DRY_RUN -eq 1 ]]; then printf '  dry   register %s (BIOS UUID read from vCenter)\n' "$name"
         else bad "could not read the BIOS UUID of $name"; fi
     done
@@ -498,7 +563,7 @@ JS
 # ------------------------------------------------------------
 cmd_setup() {
     cmd_preflight || die "preflight failed; fix the FAIL lines above first"
-    [[ $DRY_RUN -eq 1 ]] || state_init
+    if [[ $DRY_RUN -eq 0 ]]; then state_init; check_state_target setup; fi
     build_sandbox
     register_player
     [[ $FAILS -eq 0 ]] || { printf '\n%d step(s) failed.\n' "$FAILS"; return 1; }
@@ -515,39 +580,52 @@ cmd_status() {
     local view; view=$(state_get '.viewId')
     [[ -n "$view" ]] || die "no state for $ENV_NAME; run setup first"
     printf 'View "%s": %s/views/%s\n' "$VIEW_NAME" "$VM_UI" "$view"
-    local name uuid
-    while read -r name uuid; do
+    local name uuid reg
+    while read -r name uuid reg; do
         [[ -n "$name" ]] || continue
-        if [[ -z "$uuid" || "$uuid" == null ]]; then printf '  %-24s no console (template or not registered)\n' "$name"; continue; fi
+        if [[ "$reg" != true || -z "$uuid" ]]; then printf '  %-24s no console (template or not registered)\n' "$name"; continue; fi
         printf '  %-24s %s\n' "$name" "$(handshake "$uuid")"
         printf '  %-24s %s/vm/%s/console\n' "" "$CONSOLE_UI" "$uuid"
-    done < <(state_get '.vms[] | "\(.name) \(.uuid // "")"')
+    done < <(state_get '.vms[] | "\(.name) \(.uuid // "") \(.registered // false)"')
 }
 
 cmd_clean() {
     [[ -f "$STATE_FILE" ]] || { echo "nothing to clean for $ENV_NAME"; return 0; }
     load_vcenter; get_token
-    local name uuid path
-    while read -r name uuid; do
+    check_state_target clean
+    if [[ $DRY_RUN -eq 0 ]]; then
+        [[ $HAVE_GOVC -eq 1 ]] || die "govc is not installed"
+        vc_read about >/dev/null || die "could not log in to $VC_HOST; nothing was removed"
+    fi
+    local name uuid reg now path
+    while read -r name uuid reg; do
         [[ -n "$name" ]] || continue
-        if [[ -n "$uuid" && "$uuid" != null ]]; then
+        if [[ "$reg" == true && -n "$uuid" ]]; then
             # removes only the VM API's own row; it does not call vCenter
             api_write DELETE "$VM_API/api/vms/$uuid"
             [[ "$API_CODE" =~ ^2 || "$API_CODE" == 404 ]] && ok "removed local row for $name" || bad "could not remove local row for $name (HTTP $API_CODE)"
         fi
-        if vm_exists "$name" || [[ $DRY_RUN -eq 1 ]]; then
-            vc_write "$name" vm.power -off -force "$SDDC_VM_FOLDER/$name" 2>/dev/null || true
-            vc_write "$name" vm.destroy "$SDDC_VM_FOLDER/$name" && ok "destroyed $name"
+        if [[ $DRY_RUN -eq 1 ]] || vm_exists "$name"; then
+            now=$(vm_uuid "$name")
+            if [[ $DRY_RUN -eq 0 && ( -z "$uuid" || "$now" != "$uuid" ) ]]; then
+                bad "not destroying $name: its UUID is '${now:-unknown}', but setup recorded '${uuid:-nothing}'"
+                continue
+            fi
+            assert_disks_own "$name"
+            [[ "$(vm_prop "$name" runtime.powerState)" == poweredOff ]] || vc_write "$name" vm.power -off -force "$SDDC_VM_FOLDER/$name" || true
+            if vc_write "$name" vm.destroy "$SDDC_VM_FOLDER/$name"; then ok "destroyed $name"; else bad "could not destroy $name"; fi
+        else
+            ok "$name is already gone"
         fi
-    done < <(state_get '.vms[] | "\(.name) \(.uuid // "")"')
+    done < <(state_get '.vms[] | "\(.name) \(.uuid // "") \(.registered // false)"')
     while read -r path; do
         [[ -n "$path" ]] || continue
         assert_deletable "$path"
-        vc_write "$path" datastore.rm -ds "$DS_NAME" "$path" && ok "removed $path"
+        if vc_write "$path" datastore.rm -ds "$DS_NAME" "$path"; then ok "removed $path"; else bad "could not remove $path"; fi
     done < <(state_get '.files[]?')
-    [[ $FAILS -eq 0 && $DRY_RUN -eq 0 ]] && rm -f "$STATE_FILE"
     echo "Left in place: the Player view '$VIEW_NAME', the sandbox folders, and the image cache in $CACHE_DIR."
-    [[ $FAILS -eq 0 ]]
+    if [[ $FAILS -gt 0 ]]; then printf '%d step(s) failed; kept %s so clean can be rerun.\n' "$FAILS" "${STATE_FILE#$REPO_ROOT/}"; return 1; fi
+    [[ $DRY_RUN -eq 1 ]] || rm -f "$STATE_FILE"
 }
 
 main() {
@@ -561,4 +639,5 @@ main() {
         reset) cmd_clean; cmd_setup ;;
     esac
 }
-main "$@"
+# run only when executed, so the tests can source the functions
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
