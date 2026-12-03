@@ -451,7 +451,8 @@ ds_file_exists() { # ds_file_exists <datastore path>
 # but only the state that created a VM may destroy it.
 warn_unowned() { # warn_unowned <vm>
     [[ $DRY_RUN -eq 1 ]] && return 0
-    [[ -n "$(state_get --arg n "$1" '.vms[] | select(.name == $n) | .uuid // empty')" ]] && return 0
+    local mine; mine=$(state_get --arg n "$1" '.vms[] | select(.name == $n) | .uuid // empty')
+    [[ -n "$mine" && "$mine" == "$(vm_uuid "$1")" ]] && return 0
     warn "$1 already exists and this state didn't create it (another machine or profile did?); using it, but clean here won't remove it"
 }
 

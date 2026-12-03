@@ -144,6 +144,11 @@ run 'api() { API_CODE=200; API_BODY="{}"; }; register_vm crucible-test-a abc' > 
 jq -e '.vms == [{"name":"crucible-test-a","registered":"abc"}]' "$WORK/state.json" > /dev/null || fail "an existing registration was not recorded: $(cat "$WORK/state.json")"
 pass "a registration that already existed is recorded even when the state lost the VM"
 
+reset_fake; state '{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[{"name":"crucible-test-a","uuid":"u1"}],"files":[]}'; vm crucible-test-a u2 home1
+out=$(run 'warn_unowned crucible-test-a'); [[ "$out" == *"didn't create it"* ]] || fail "no warning for a same-name VM with another UUID: $out"
+vm crucible-test-a u1 home1; out=$(run 'warn_unowned crucible-test-a'); [[ -z "$out" ]] || fail "warned about this state's own VM: $out"
+pass "setup warns about a same-name VM it didn't create, and not about its own"
+
 # ---------------------------------------------------------------- clean
 S='{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[{"name":"crucible-test-a","uuid":"u1"}],"files":["crucible-dev/caster/iso/x.iso"]}'
 

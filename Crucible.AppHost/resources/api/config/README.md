@@ -181,10 +181,11 @@ vCenter or datastore, and destroys a VM only when its UUID matches the one setup
 and all its disks are in its own folder.
 
 The seed VM names are fixed, so every machine pointed at the same SDDC shares one sandbox.
-Only the machine whose setup created a VM can remove it; setup elsewhere uses it and warns. On vSAN each VM's home folder is a
-separate folder at the datastore root, named after the VM; deleting the VM removes it.
-Keep large ISO libraries out of the sandbox folder, which shares one vSAN object's
-space limit.
+Only the machine whose setup created a VM can remove it; setup elsewhere uses it and warns.
+
+On vSAN each VM's home folder is a separate folder at the datastore root, named after
+the VM; deleting the VM removes it. Keep large ISO libraries out of the sandbox folder,
+which shares one vSAN object's space limit.
 
 ### Hybrid (Player VM and Caster)
 
