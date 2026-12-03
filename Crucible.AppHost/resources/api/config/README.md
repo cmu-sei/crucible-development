@@ -158,13 +158,17 @@ builds the sandbox:
 ./scripts/setup-crucible-sddc.sh preflight <profile>   # checks only
 ./scripts/setup-crucible-sddc.sh setup <profile>       # folders, seed VMs, Player view
 ./scripts/setup-crucible-sddc.sh status <profile>      # console handshake per VM
-./scripts/setup-crucible-sddc.sh clean <profile>       # removes only what setup made
+./scripts/setup-crucible-sddc.sh clean <profile>       # lists what setup made, asks, removes it
 ```
 
-Add `--dry-run` to print every vCenter and API write instead of making it. The pool,
-datastore folder and VM folder are `SDDC_POOL`, `SDDC_DS_DIR` and `SDDC_VM_FOLDER`; see
-the script header for the defaults. Setup needs `govc`. The script's guards have tests that
-use a fake `govc`: `scripts/tests/setup-crucible-sddc-test.sh`.
+Add `--dry-run` to print every vCenter and API write instead of making it. `clean` and
+`reset` list what they will remove and ask you to type `yes`. `--yes` skips the question
+for scripts; without a terminal they refuse unless it is given.
+
+The pool, datastore folder and VM folder are `SDDC_POOL`, `SDDC_DS_DIR` and
+`SDDC_VM_FOLDER`; see the script header for the defaults. Preflight warns when one is
+overridden. Setup needs `govc`. The script's guards have tests that use a fake `govc`:
+`scripts/tests/setup-crucible-sddc-test.sh`.
 
 Preflight fails unless `topomojo.conf` keeps TopoMojo inside the sandbox:
 

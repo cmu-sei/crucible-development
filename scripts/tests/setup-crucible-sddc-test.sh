@@ -50,6 +50,7 @@ run() {
       # shellcheck source=/dev/null
       source "$SCRIPT"
       ENV_NAME=t; PROFILE_DIR="$PROFILE"; STATE_FILE="$WORK/state.json"; VIEW_NAME=v; CACHE_DIR="$WORK/cache"
+      ASSUME_YES=${YES:-1}   # the clean tests answer yes; the prompt tests set YES=0
       get_token() { :; }; api_write() { printf 'api %s %s\n' "$1" "$2" >> "$FAKE/log"; API_CODE=204; API_BODY='{}'; }
       load_vcenter
       eval "$1" ) 2>&1
@@ -225,6 +226,47 @@ jq -e '.files == [] and (.vms | length == 1)' "$WORK/state.json" > /dev/null || 
 run cmd_clean > "$WORK/out" || fail "the retry failed: $(cat "$WORK/out")"
 [[ ! -f "$WORK/state.json" ]] || fail "state kept after a successful retry"
 pass "a clean rerun after a partial failure retries only what is left"
+
+# ---------------------------------------------------------------- confirmation
+reset_fake; state "$S"; vm crucible-test-a u1 home1; ds_file crucible-dev/caster/iso/x.iso
+if YES=0 run 'is_tty() { true; }; cmd_clean' <<< "no" > "$WORK/out"; then fail "clean went on after the answer no"; fi
+grep -q "crucible-test-a" "$WORK/out" && grep -q "crucible-dev/caster/iso/x.iso" "$WORK/out" || fail "clean did not list what it would remove: $(cat "$WORK/out")"
+! grep -qE '^(vm.destroy|datastore.rm|api DELETE)' "$FAKE/log" || fail "something was removed after the answer no"
+[[ "$(cat "$WORK/state.json")" == "$S" ]] || fail "the state changed after the answer no"
+pass "clean lists what it will remove, and removes nothing unless the answer is yes"
+
+reset_fake; state "$S"; vm crucible-test-a u1 home1; ds_file crucible-dev/caster/iso/x.iso
+YES=0 run 'is_tty() { true; }; cmd_clean' <<< "yes" > "$WORK/out" || fail "clean failed after the answer yes: $(cat "$WORK/out")"
+grep -q '^vm.destroy' "$FAKE/log" || fail "the answer yes did not proceed"
+pass "the answer yes proceeds"
+
+reset_fake; state "$S"; vm crucible-test-a u1 home1; ds_file crucible-dev/caster/iso/x.iso
+if YES=0 run 'is_tty() { false; }; cmd_clean' < /dev/null > "$WORK/out"; then fail "clean ran without a terminal or --yes"; fi
+grep -q -- "--yes" "$WORK/out" || fail "the refusal does not mention --yes"
+! grep -qE '^(vm.destroy|datastore.rm|api DELETE)' "$FAKE/log" || fail "something was removed without a terminal or --yes"
+YES=1 run 'is_tty() { false; }; cmd_clean' < /dev/null > "$WORK/out" || fail "--yes did not proceed without a terminal: $(cat "$WORK/out")"
+grep -q '^vm.destroy' "$FAKE/log" || fail "--yes did not destroy the VM"
+reset_fake; state "$S"; vm crucible-test-a u1 home1
+YES=0 run 'is_tty() { false; }; DRY_RUN=1; cmd_clean' < /dev/null > "$WORK/out" || fail "--dry-run asked or refused: $(cat "$WORK/out")"
+pass "without a terminal clean refuses unless --yes; --dry-run never asks"
+
+mkdir -p "$WORK/repo/Crucible.AppHost/resources/api/config/local/t"
+out=$(YES=0 run 'REPO_ROOT="$WORK/repo"; parse_args clean t --yes; echo "yes=$ASSUME_YES"'); [[ "$out" == *"yes=1"* ]] || fail "--yes was not parsed: $out"
+out=$(YES=0 run 'REPO_ROOT="$WORK/repo"; parse_args clean t; echo "yes=$ASSUME_YES"'); [[ "$out" == *"yes=0"* ]] || fail "yes was assumed without --yes: $out"
+
+# ---------------------------------------------------------------- write arguments match the checked object
+out=$(run 'vc_write crucible-test-a vm.destroy /Other/vm/crucible-test-a; echo RAN') || true
+[[ "$out" != *RAN* ]] || fail "vc_write ran with a path outside the sandbox folder for a safe label"
+out=$(run 'vc_write crucible-dev/caster/iso/x.iso datastore.rm -ds ds crucible-dev/topomojo/base.vmdk; echo RAN') || true
+[[ "$out" != *RAN* ]] || fail "vc_write ran a datastore.rm whose path differs from its label"
+out=$(run 'vc_write crucible-test-a vm.create -pool /DC/host/Cl/Resources/Prod -folder "$SDDC_VM_FOLDER" crucible-test-a; echo RAN') || true
+[[ "$out" != *RAN* ]] || fail "vc_write ran with another pool"
+out=$(run 'DRY_RUN=1; vc_write crucible-test-a vm.power -on "$SDDC_VM_FOLDER/crucible-test-a" && echo RAN'); [[ "$out" == *RAN* ]] || fail "vc_write refused a matching call: $out"
+pass "vc_write refuses when its govc arguments aren't the object it checked"
+
+out=$(SDDC_DS_DIR=other-dir run 'check_sandbox_overrides; echo "fails=$FAILS"'); [[ "$out" == *"SDDC_DS_DIR is overridden"* && "$out" == *"fails=0"* ]] || fail "no warning for an overridden SDDC_DS_DIR: $out"
+out=$(POOL=SDDC-Datacenter/Cluster-1/CMU-Testing run 'check_sandbox_overrides'); [[ -z "$out" ]] || fail "warned with the defaults: $out"
+pass "preflight warns when the sandbox location is overridden"
 
 # ---------------------------------------------------------------- dry run
 reset_fake; vm crucible-test-a u1 home1

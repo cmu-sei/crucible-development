@@ -17,13 +17,13 @@
 # VM removes its home folder.
 #
 # Usage:
-#   scripts/setup-crucible-sddc.sh <command> <env> [--dry-run]
+#   scripts/setup-crucible-sddc.sh <command> <env> [--dry-run] [--yes]
 #
 # Commands:
 #   preflight  Check profiles, TopoMojo safety settings, vCenter, console proxy, govc and local services
 #   setup      preflight, then build the sandbox (folders, images, VMs), then register it in Player
 #   status     Show sandbox objects, Player registration, and whether each console gets past the RFB handshake
-#   clean      Delete only what setup created (sandbox VMs/files, local Player rows)
+#   clean      Delete only what setup created (sandbox VMs/files, local Player rows); lists them and asks first
 #   reset      clean, then setup
 #
 # Env: the name of a profile directory under Crucible.AppHost/resources/api/config/local/
@@ -36,6 +36,8 @@
 #
 # Needs: curl, jq, govc (for anything that touches vCenter), node >= 22 (console check).
 # --dry-run prints every vCenter and API write instead of making it. Never prints passwords or tokens.
+# clean and reset list what they will remove and ask you to type yes. --yes skips the question for scripts; without a
+# terminal and without --yes they refuse. --dry-run never asks.
 # The vCenter login is read from the profile file when you run this and handed to govc through its environment.
 # The state file (scripts/sddc/.state-<env>.json) records the vCenter and datastore setup used; clean refuses to run
 # against any other, and destroys a VM only when its UUID still matches and all its disks are in its own folder.
@@ -55,15 +57,18 @@ TOPO_API="${TOPO_API:-http://localhost:5000}"
 CONSOLE_UI="${CONSOLE_UI:-http://localhost:4305}"
 VM_UI="${VM_UI:-http://localhost:4303}"
 
-SDDC_POOL="${SDDC_POOL:-SDDC-Datacenter/Cluster-1/CMU-Testing}"   # <datacenter>/<cluster>/<pool>, like TopoMojo's Pod__PoolPath
+DEFAULT_SDDC_POOL="SDDC-Datacenter/Cluster-1/CMU-Testing"
+DEFAULT_SDDC_DS_DIR="crucible-dev"
+DEFAULT_SDDC_VM_FOLDER="/SDDC-Datacenter/vm/Workloads/crucible-dev"
+SDDC_POOL="${SDDC_POOL:-$DEFAULT_SDDC_POOL}"   # <datacenter>/<cluster>/<pool>, like TopoMojo's Pod__PoolPath
 # govc needs the inventory path of the same pool, so it is derived and can't drift from SDDC_POOL
 _pool_rest=${SDDC_POOL#*/}
 SDDC_GOVC_POOL="/${SDDC_POOL%%/*}/host/${_pool_rest%%/*}/Resources/${_pool_rest#*/}"
-SDDC_DS_DIR="${SDDC_DS_DIR:-crucible-dev}"
+SDDC_DS_DIR="${SDDC_DS_DIR:-$DEFAULT_SDDC_DS_DIR}"
 SDDC_VM_NETWORK="${SDDC_VM_NETWORK:-none}"   # seed VMs attach here; govc needs a network name, and "none" is an unconnected standard network
 SDDC_CASTER_DIR="$SDDC_DS_DIR/caster"   # seed ISOs and Caster runs; the only datastore path clean/reset may delete from
 SDDC_TOPO_DIR="$SDDC_DS_DIR/topomojo"   # TopoMojo VmStore/DiskStore/IsoStore; TopoMojo manages these itself, so this script never deletes here
-SDDC_VM_FOLDER="${SDDC_VM_FOLDER:-/SDDC-Datacenter/vm/Workloads/crucible-dev}"
+SDDC_VM_FOLDER="${SDDC_VM_FOLDER:-$DEFAULT_SDDC_VM_FOLDER}"
 CACHE_DIR="${SDDC_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/crucible-sddc}"
 
 UBUNTU_BASE="https://cloud-images.ubuntu.com/releases/24.04/release"
@@ -76,6 +81,7 @@ NAME_TINYCORE="crucible-test-tinycore"
 NAME_UBUNTU="crucible-test-ubuntu"
 
 DRY_RUN=0
+ASSUME_YES=0
 FAILS=0
 TOKEN=""
 
@@ -111,6 +117,7 @@ parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --dry-run) DRY_RUN=1 ;;
+            --yes) ASSUME_YES=1 ;;
             -h|--help) usage; exit 0 ;;
             *) die "unknown option '$1'" ;;
         esac
@@ -179,9 +186,25 @@ assert_deletable() { # assert_deletable <datastore path>
     die "refusing to delete '$1': deletes are limited to files under $SDDC_CASTER_DIR/"
 }
 
+# The label is what assert_sandbox checks, so it must be what govc acts on: one argument must be the label itself, the
+# label inside the sandbox VM folder, or the label on the profile's datastore. -pool and -folder must be the sandbox's.
+check_write_args() { # check_write_args <label> <govc args...>
+    local target="$1" found=0 prev="" a; shift
+    for a in "$@"; do
+        case "$prev" in
+            -pool) [[ "$a" == "$SDDC_GOVC_POOL" ]] || die "refusing govc $1: -pool '$a' is not the sandbox pool" ;;
+            -folder) [[ "$a" == "$SDDC_VM_FOLDER" ]] || die "refusing govc $1: -folder '$a' is not the sandbox VM folder" ;;
+        esac
+        [[ "$a" == "$target" || "$a" == "$SDDC_VM_FOLDER/$target" || "$a" == "[$DS_NAME] $target" ]] && found=1
+        prev="$a"
+    done
+    [[ $found -eq 1 ]] || die "refusing govc $1: none of its arguments is the checked object '$target'"
+}
+
 vc_write() { # vc_write <sandbox-object> <govc args...>
     local target="$1"; shift
     assert_sandbox "$target"
+    check_write_args "$target" "$@"
     if [[ $DRY_RUN -eq 1 ]]; then printf '  dry   govc %s\n' "$*"; return 0; fi
     [[ $HAVE_GOVC -eq 1 ]] || die "govc is not installed; install it, or run with --dry-run and run the printed commands yourself"
     govc_run "$@"
@@ -251,6 +274,14 @@ check_state_target() { # check_state_target <setup|clean>
 # ------------------------------------------------------------
 # preflight
 # ------------------------------------------------------------
+# The sandbox location is trusted as given, so say when an override moved it away from the defaults.
+check_sandbox_overrides() {
+    [[ "$SDDC_POOL" == "$DEFAULT_SDDC_POOL" ]] || warn "SDDC_POOL is overridden: '$SDDC_POOL' (default '$DEFAULT_SDDC_POOL'); make sure nothing else uses it"
+    [[ "$SDDC_DS_DIR" == "$DEFAULT_SDDC_DS_DIR" ]] || warn "SDDC_DS_DIR is overridden: '$SDDC_DS_DIR' (default '$DEFAULT_SDDC_DS_DIR'); make sure nothing else uses it"
+    [[ "$SDDC_VM_FOLDER" == "$DEFAULT_SDDC_VM_FOLDER" ]] || warn "SDDC_VM_FOLDER is overridden: '$SDDC_VM_FOLDER' (default '$DEFAULT_SDDC_VM_FOLDER'); make sure nothing else uses it"
+    return 0
+}
+
 check_selected_profile() {
     local app prof default
     [[ -f "$SETTINGS_FILE" ]] || { warn "appsettings.Development.json not found"; return; }
@@ -364,6 +395,7 @@ cmd_preflight() {
     printf 'Preflight for %s\n' "$ENV_NAME"
     [[ -d "$PROFILE_DIR" ]] || { bad "no profile directory ${PROFILE_DIR#$REPO_ROOT/} (run scripts/configure-hypervisors.sh)"; return 1; }
     load_vcenter
+    check_sandbox_overrides
     check_selected_profile
     check_player_vm_profile
     check_topomojo_profile
@@ -655,6 +687,28 @@ cmd_status() {
     done < <(state_get '.vms[] | "\(.name)|\(.registered // "")"')
 }
 
+is_tty() { [[ -t 0 ]]; }   # a function, so the tests can stand in for a terminal
+
+# List what clean will remove and ask for a typed yes. --dry-run never asks; --yes skips it; no terminal means no.
+confirm_clean() {
+    local vms files rows
+    vms=$(state_get '.vms[] | select((.uuid // "") != "") | "  VM            \(.name) (UUID \(.uuid))"')
+    files=$(state_get --arg d "$DS_NAME" '.files[]? | "  datastore     [\($d)] \(.)"')
+    rows=$(state_get '.vms[] | select((.registered // "") != "") | "  Player row    \(.name) (\(.registered))"')
+    [[ -n "$vms$files$rows" ]] || return 0
+    printf 'clean will remove these (a VM only if its UUID and disks still check out):\n'
+    [[ -z "$vms" ]] || printf '%s\n' "$vms"
+    [[ -z "$files" ]] || printf '%s\n' "$files"
+    [[ -z "$rows" ]] || printf '%s\n' "$rows"
+    [[ $DRY_RUN -eq 1 || $ASSUME_YES -eq 1 ]] && return 0
+    is_tty || die "clean needs a typed yes; there is no terminal, so pass --yes to run it from a script. Nothing was removed"
+    local answer=""
+    read -r -p "Type yes to remove them: " answer || true
+    [[ "$answer" == yes ]] && return 0
+    echo "Nothing was removed."
+    return 1
+}
+
 cmd_clean() {
     [[ -f "$STATE_FILE" ]] || { echo "nothing to clean for $ENV_NAME"; return 0; }
     # a state jq can't read would look empty, and clean would then delete it with its objects still out there
@@ -666,6 +720,7 @@ cmd_clean() {
         [[ $HAVE_GOVC -eq 1 ]] || die "govc is not installed"
         vc_read about >/dev/null || die "could not log in to $VC_HOST; nothing was removed"
     fi
+    confirm_clean || return 1
     # Each object leaves the state once it is handled, so a rerun after a failure retries only what is left.
     # Rows are '|' separated: read would merge runs of spaces and shift an empty uuid into the next field.
     local name uuid reg now path
