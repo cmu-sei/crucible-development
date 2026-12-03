@@ -608,7 +608,16 @@ public static partial class BuilderExtensions
             .WithEnvironment("Terraform__KubernetesJobs__ConfigMaps__0__Name", "caster-certs")
             .WithEnvironment("Terraform__KubernetesJobs__ConfigMaps__0__MountPath", "/usr/local/share/ca-certificates")
             .WithEnvironment("Terraform__EnvironmentVariables__Direct__SSL_CERT_DIR", "/etc/ssl/certs:/usr/local/share/ca-certificates")
-            .WithEnvironment("Terraform__EnvironmentVariables__Direct__TF_CLI_CONFIG_FILE", "/terraform/terraformrc");
+            .WithEnvironment("Terraform__EnvironmentVariables__Direct__TF_CLI_CONFIG_FILE", "/terraform/terraformrc")
+            // Draft Designs and Terraform with AI and Ask AI, through Bedrock with the default AWS credentials, which the dev container needs in .devcontainer/.aws
+            .WithEnvironment("Ai__Enabled", "true")
+            .WithEnvironment("Ai__Region", "us-east-1")
+            .WithEnvironment("Ai__ModelId", "us.anthropic.claude-sonnet-5-5")
+            // prices in US dollars for the project's AI usage estimate; the key is the model id with every character that is not a letter or digit written as an underscore, and the rates are estimates, so check them against Bedrock's pricing
+            .WithEnvironment("Ai__Prices__us_anthropic_claude_sonnet_5_5__InputPerMillion", "2")
+            .WithEnvironment("Ai__Prices__us_anthropic_claude_sonnet_5_5__OutputPerMillion", "10")
+            .WithEnvironment("Ai__Prices__us_anthropic_claude_sonnet_5_5__CacheReadPerMillion", "0.2")
+            .WithEnvironment("Ai__Prices__us_anthropic_claude_sonnet_5_5__CacheWritePerMillion", "2.5");
 
         casterApi.WithApiConfig(builder.AppHostDirectory, options.ApiConfig, required: IsEnabled(casterMode));
 
