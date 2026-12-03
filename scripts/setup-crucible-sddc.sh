@@ -155,9 +155,13 @@ load_vcenter() {
 govc_run() { # runs govc with the profile login; the password is not echoed or logged
     local f="$PROFILE_DIR/player-vm-api.conf" pw
     pw=$(conf_get "$f" Vsphere__Hosts__0__Password)
-    # defaults from the caller's environment would apply to any object a command leaves unnamed, so clear them
-    env -u GOVC_DATASTORE -u GOVC_RESOURCE_POOL -u GOVC_FOLDER -u GOVC_HOST -u GOVC_NETWORK \
+    # Any GOVC_* default in the caller's environment (GOVC_DATASTORE, GOVC_DATASTORE_CLUSTER, ...) would apply to what a
+    # command leaves unnamed, or even override what it names, so the subshell drops them all. The login goes through the
+    # environment, never the command line, so process listings don't show the password.
+    (
+        while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep '^GOVC_' || true)
         GOVC_URL="https://$VC_HOST/sdk" GOVC_USERNAME="$VC_USER" GOVC_PASSWORD="$pw" GOVC_INSECURE=1 govc "$@"
+    )
 }
 
 # A path with . or .. components, or an empty one, could resolve outside the prefix it starts with. Backslashes count
