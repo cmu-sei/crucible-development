@@ -261,6 +261,12 @@ out=$(run 'vc_write crucible-dev/caster/iso/x.iso datastore.rm -ds ds crucible-d
 [[ "$out" != *RAN* ]] || fail "vc_write ran a datastore.rm whose path differs from its label"
 out=$(run 'vc_write crucible-test-a vm.create -pool /DC/host/Cl/Resources/Prod -folder "$SDDC_VM_FOLDER" crucible-test-a; echo RAN') || true
 [[ "$out" != *RAN* ]] || fail "vc_write ran with another pool"
+for call in 'crucible-dev/caster/iso/x.iso datastore.rm -ds prodDatastore crucible-dev/caster/iso/x.iso' \
+            'crucible-test-a vm.create -pool=/prod/pool -folder "$SDDC_VM_FOLDER" crucible-test-a' \
+            'crucible-dev/caster/iso/x.iso datastore.rm -ds=prodDatastore crucible-dev/caster/iso/x.iso'; do
+    out=$(run "DRY_RUN=1; vc_write $call; echo RAN") || true
+    [[ "$out" != *RAN* ]] || fail "vc_write allowed: $call"
+done
 out=$(run 'DRY_RUN=1; vc_write crucible-test-a vm.power -on "$SDDC_VM_FOLDER/crucible-test-a" && echo RAN'); [[ "$out" == *RAN* ]] || fail "vc_write refused a matching call: $out"
 pass "vc_write refuses when its govc arguments aren't the object it checked"
 

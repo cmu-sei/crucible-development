@@ -187,13 +187,18 @@ assert_deletable() { # assert_deletable <datastore path>
 }
 
 # The label is what assert_sandbox checks, so it must be what govc acts on: one argument must be the label itself, the
-# label inside the sandbox VM folder, or the label on the profile's datastore. -pool and -folder must be the sandbox's.
+# label inside the sandbox VM folder, or the label on the profile's datastore. -pool, -folder and -ds must be the
+# sandbox's.
 check_write_args() { # check_write_args <label> <govc args...>
     local target="$1" found=0 prev="" a; shift
     for a in "$@"; do
+        case "$a" in   # the checks below read a flag's value from the next argument, so -flag=value must not slip past
+            -pool=*|-folder=*|-ds=*) die "refusing govc $1: write '${a%%=*} <value>', not '$a'" ;;
+        esac
         case "$prev" in
             -pool) [[ "$a" == "$SDDC_GOVC_POOL" ]] || die "refusing govc $1: -pool '$a' is not the sandbox pool" ;;
             -folder) [[ "$a" == "$SDDC_VM_FOLDER" ]] || die "refusing govc $1: -folder '$a' is not the sandbox VM folder" ;;
+            -ds) [[ "$a" == "$DS_NAME" ]] || die "refusing govc $1: -ds '$a' is not the profile's datastore $DS_NAME" ;;
         esac
         [[ "$a" == "$target" || "$a" == "$SDDC_VM_FOLDER/$target" || "$a" == "[$DS_NAME] $target" ]] && found=1
         prev="$a"
