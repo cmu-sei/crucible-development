@@ -148,6 +148,38 @@ Then edit these entries in `local/vmc/` to use the datastore API for ISO uploads
 Use ISO paths appropriate to your environment. Caster needs no additional VMC-specific
 changes beyond the connection and storage values entered during setup.
 
+### Shared SDDC sandbox
+
+On an SDDC that production also uses, keep dev work in one resource pool and one
+datastore folder. `scripts/setup-crucible-sddc.sh` checks a vSphere profile for that and
+builds the sandbox:
+
+```bash
+./scripts/setup-crucible-sddc.sh preflight <profile>   # checks only
+./scripts/setup-crucible-sddc.sh setup <profile>       # folders, seed VMs, Player view
+./scripts/setup-crucible-sddc.sh status <profile>      # console handshake per VM
+./scripts/setup-crucible-sddc.sh clean <profile>       # removes only what setup made
+```
+
+Add `--dry-run` to print every vCenter and API write instead of making it. The pool,
+datastore folder and VM folder are `SDDC_POOL`, `SDDC_DS_DIR` and `SDDC_VM_FOLDER`; see
+the script header for the defaults. Setup needs `govc`.
+
+Preflight fails unless `topomojo.conf` keeps TopoMojo inside the sandbox:
+
+| Setting | Value |
+|---------|-------|
+| `Core__Tenant` | Lowercase letters `g`-`z` only, such as `mojotst`. TopoMojo's network clean-up deletes every tagged network with no VM in its own tenant, so without one it deletes production's. |
+| `Pod__PoolPath` | The sandbox pool |
+| `Pod__VmStore`, `Pod__DiskStore`, `Pod__IsoStore` | `[<datastore>] <SDDC_DS_DIR>/topomojo` |
+| `Core__ConsoleHost` | With the default `querystring` ticket handler: the console proxy, the same host as `RewriteHost__RewriteHostUrl` in `player-vm-api.conf`. Without it, TopoMojo consoles point at private ESXi addresses and time out. |
+
+`clean` deletes files only under `<SDDC_DS_DIR>/caster`, never under
+`<SDDC_DS_DIR>/topomojo`, which TopoMojo manages. On vSAN each VM's home folder is a
+separate folder at the datastore root, named after the VM; deleting the VM removes it.
+Keep large ISO libraries out of the sandbox folder, which shares one vSAN object's
+space limit.
+
 ### Hybrid (Player VM and Caster)
 
 Generate two local profiles as references:

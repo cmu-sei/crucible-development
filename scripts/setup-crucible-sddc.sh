@@ -1,0 +1,567 @@
+#!/usr/bin/env bash
+# ============================================================
+# Crucible SDDC sandbox manager
+# Builds and tears down a self-contained test environment inside one resource pool of a shared VMware SDDC,
+# and registers it in the local Crucible apps. <env> names a profile directory under
+# Crucible.AppHost/resources/api/config/local/ (player-vm-api.conf, topomojo.conf, caster-api.conf).
+# ============================================================
+#
+# The SDDC is shared and mostly production. Every vCenter write this script makes is confined to ONE sandbox:
+#   resource pool      SDDC_POOL      (default: SDDC-Datacenter/Cluster-1/CMU-Testing)
+#   datastore folder   SDDC_DS_DIR    (default: crucible-dev, on the datastore from the profile)
+#   VM folder          SDDC_VM_FOLDER (default: /SDDC-Datacenter/vm/Workloads/crucible-dev)
+# and every object it creates is named crucible-test-*. Writes outside that scope are refused. clean/reset only
+# remove objects recorded in the state file by setup, and only delete files under <SDDC_DS_DIR>/caster.
+# On vSAN a VM's home folder can't sit inside another folder, so every VM (this script's and TopoMojo's) gets its own
+# top-level folder at the datastore root, named after the VM. Disks and ISOs stay under SDDC_DS_DIR, and deleting the
+# VM removes its home folder.
+#
+# Usage:
+#   scripts/setup-crucible-sddc.sh <command> <env> [--dry-run]
+#
+# Commands:
+#   preflight  Check profiles, TopoMojo safety settings, vCenter, console proxy, govc and local services
+#   setup      preflight, then build the sandbox (folders, images, VMs), then register it in Player
+#   status     Show sandbox objects, Player registration, and whether each console gets past the RFB handshake
+#   clean      Delete only what setup created (sandbox VMs/files, local Player rows)
+#   reset      clean, then setup
+#
+# Env: the name of a profile directory under Crucible.AppHost/resources/api/config/local/
+#
+# Seed content (public images, checksums verified):
+#   crucible-test-tinycore   TinyCore ISO (24 MB) on a small VM: fast console/deploy tests
+#   crucible-test-ubuntu     Ubuntu 24.04 cloud image OVA, marked as a template: OVA import/clone tests
+# Networks: nothing is created. TopoMojo makes its own per-workspace NSX segments at runtime through its Pod__Uplink and
+# Pod__Vlan__Reservations settings; never create NSX objects by hand.
+#
+# Needs: curl, jq, govc (for anything that touches vCenter), node >= 22 (console check).
+# --dry-run prints every vCenter and API write instead of making it. Never prints passwords or tokens.
+# The vCenter login is read from the profile file when you run this and handed to govc through its environment.
+# ============================================================
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+KEYCLOAK_URL="${KEYCLOAK_URL:-https://localhost:8443}"
+KEYCLOAK_USER="${KEYCLOAK_USER:-admin}"
+KEYCLOAK_PASSWORD="${KEYCLOAK_PASSWORD:-admin}"
+PLAYER_API="${PLAYER_API:-http://localhost:4300}"
+VM_API="${VM_API:-http://localhost:4302}"
+TOPO_API="${TOPO_API:-http://localhost:5000}"
+CONSOLE_UI="${CONSOLE_UI:-http://localhost:4305}"
+VM_UI="${VM_UI:-http://localhost:4303}"
+
+SDDC_POOL="${SDDC_POOL:-SDDC-Datacenter/Cluster-1/CMU-Testing}"
+SDDC_GOVC_POOL="${SDDC_GOVC_POOL:-/SDDC-Datacenter/host/Cluster-1/Resources/CMU-Testing}"  # inventory path, for govc
+SDDC_DS_DIR="${SDDC_DS_DIR:-crucible-dev}"
+SDDC_VM_NETWORK="${SDDC_VM_NETWORK:-none}"   # seed VMs attach here; govc needs a network name, and "none" is an unconnected standard network
+SDDC_CASTER_DIR="$SDDC_DS_DIR/caster"   # seed ISOs and Caster runs; the only datastore path clean/reset may delete from
+SDDC_TOPO_DIR="$SDDC_DS_DIR/topomojo"   # TopoMojo VmStore/DiskStore/IsoStore; TopoMojo manages these itself, so this script never deletes here
+SDDC_VM_FOLDER="${SDDC_VM_FOLDER:-/SDDC-Datacenter/vm/Workloads/crucible-dev}"
+CACHE_DIR="${SDDC_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/crucible-sddc}"
+
+UBUNTU_BASE="https://cloud-images.ubuntu.com/releases/24.04/release"
+UBUNTU_OVA="ubuntu-24.04-server-cloudimg-amd64.ova"
+TINYCORE_URL="http://tinycorelinux.net/15.x/x86/release/TinyCore-current.iso"
+TINYCORE_MD5_URL="http://tinycorelinux.net/15.x/x86/release/TinyCore-15.0.iso.md5.txt"
+NAME_TINYCORE="crucible-test-tinycore"
+NAME_UBUNTU="crucible-test-ubuntu"
+
+DRY_RUN=0
+FAILS=0
+TOKEN=""
+
+usage() { sed -n '2,/^# =====/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; }
+
+ok()   { printf '  ok    %s\n' "$*"; }
+warn() { printf '  warn  %s\n' "$*"; }
+bad()  { printf '  FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
+die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+# conf_get <file> <key>: value of KEY=value. Call it only for non-secret keys, except inside load_vcenter.
+conf_get() { grep -m1 "^$2=" "$1" 2>/dev/null | cut -d= -f2- || true; }
+
+parse_args() {
+    [[ $# -ge 1 ]] || { usage; exit 1; }
+    case "$1" in -h|--help|help) usage; exit 0 ;; esac
+    CMD="$1"; shift
+    case "$CMD" in preflight|setup|status|clean|reset) ;; *) die "unknown command '$CMD' (try --help)" ;; esac
+    [[ $# -ge 1 ]] || die "missing env (the name of a profile directory under Crucible.AppHost/resources/api/config/local/)"
+    ENV_NAME="$1"; shift
+    [[ "$ENV_NAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "invalid env '$ENV_NAME' (lowercase letters, digits, - and _)"
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --dry-run) DRY_RUN=1 ;;
+            -h|--help) usage; exit 0 ;;
+            *) die "unknown option '$1'" ;;
+        esac
+        shift
+    done
+    PROFILE_DIR="$REPO_ROOT/Crucible.AppHost/resources/api/config/local/$ENV_NAME"
+    SETTINGS_FILE="$REPO_ROOT/Crucible.AppHost/appsettings.Development.json"
+    [[ -d "$PROFILE_DIR" ]] || die "no profile directory for env '$ENV_NAME' (expected ${PROFILE_DIR#$REPO_ROOT/})"
+    STATE_FILE="$SCRIPT_DIR/sddc/.state-$ENV_NAME.json"
+    VIEW_NAME="SDDC Console Test ($ENV_NAME)"
+}
+
+need_tools() {
+    command -v curl >/dev/null || die "curl is required"
+    command -v jq >/dev/null || die "jq is required"
+}
+
+http_code() { curl -sk -m 15 -o /dev/null -w '%{http_code}' "$@" 2>/dev/null || echo 000; }
+
+# ------------------------------------------------------------
+# vCenter access (govc). The login comes from the player-vm-api profile and lives only in govc's environment.
+# ------------------------------------------------------------
+HAVE_GOVC=0
+DS_NAME=""
+load_vcenter() {
+    local f="$PROFILE_DIR/player-vm-api.conf"
+    [[ -f "$f" ]] || die "missing ${f#$REPO_ROOT/}"
+    DS_NAME=$(conf_get "$f" Vsphere__Hosts__0__DsName)
+    VC_HOST=$(conf_get "$f" Vsphere__Hosts__0__Address)
+    VC_USER=$(conf_get "$f" Vsphere__Hosts__0__Username)
+    command -v govc >/dev/null && HAVE_GOVC=1 || HAVE_GOVC=0
+}
+
+govc_run() { # runs govc with the profile login; the password is not echoed or logged
+    local f="$PROFILE_DIR/player-vm-api.conf" pw
+    pw=$(conf_get "$f" Vsphere__Hosts__0__Password)
+    GOVC_URL="https://$VC_HOST/sdk" GOVC_USERNAME="$VC_USER" GOVC_PASSWORD="$pw" GOVC_INSECURE=1 govc "$@"
+}
+
+# The guard: every vCenter WRITE names the sandbox object it touches, and it must be inside the sandbox.
+assert_sandbox() { # assert_sandbox <vm folder path | datastore dir path | vm name>
+    local p="$1"
+    case "$p" in
+        "$SDDC_VM_FOLDER"|"$SDDC_VM_FOLDER"/*|"$SDDC_DS_DIR"|"$SDDC_DS_DIR"/*|crucible-test-*|"$SDDC_POOL"|"$SDDC_GOVC_POOL") return 0 ;;
+    esac
+    die "refusing to touch '$p': it is outside the sandbox ($SDDC_POOL, $SDDC_DS_DIR, $SDDC_VM_FOLDER)"
+}
+
+# Level 2, for deletes only: writes may go anywhere under the sandbox root, but a delete must be inside the caster
+# sub-folder, and never inside the topomojo one (TopoMojo manages those disks itself).
+assert_deletable() { # assert_deletable <datastore path>
+    case "$1" in
+        "$SDDC_TOPO_DIR"|"$SDDC_TOPO_DIR"/*) die "refusing to delete '$1': TopoMojo manages everything under $SDDC_TOPO_DIR" ;;
+        "$SDDC_CASTER_DIR"/*) return 0 ;;
+    esac
+    die "refusing to delete '$1': deletes are limited to files under $SDDC_CASTER_DIR/"
+}
+
+vc_write() { # vc_write <sandbox-object> <govc args...>
+    local target="$1"; shift
+    assert_sandbox "$target"
+    if [[ $DRY_RUN -eq 1 ]]; then printf '  dry   govc %s\n' "$*"; return 0; fi
+    [[ $HAVE_GOVC -eq 1 ]] || die "govc is not installed; install it, or run with --dry-run and run the printed commands yourself"
+    govc_run "$@"
+}
+
+vc_read() { # read-only govc; skipped in dry-run
+    if [[ $DRY_RUN -eq 1 ]]; then printf '  dry   govc %s\n' "$*"; return 1; fi
+    [[ $HAVE_GOVC -eq 1 ]] || return 1
+    govc_run "$@" 2>/dev/null
+}
+
+# ------------------------------------------------------------
+# Keycloak / local API helpers
+# ------------------------------------------------------------
+get_token() {
+    [[ -n "$TOKEN" ]] && return 0
+    TOKEN=$(curl -sk -m 20 -d grant_type=password -d client_id=player.vm.admin \
+        -d "username=$KEYCLOAK_USER" --data-urlencode "password=$KEYCLOAK_PASSWORD" \
+        -d "scope=openid player player-vm" "$KEYCLOAK_URL/realms/crucible/protocol/openid-connect/token" \
+        | jq -r '.access_token // empty') || true
+    [[ -n "$TOKEN" ]] || die "could not get a Keycloak token for '$KEYCLOAK_USER' (is Keycloak up at $KEYCLOAK_URL?)"
+}
+
+api() { # api <method> <url> [json body]; sets API_CODE and API_BODY
+    local method="$1" url="$2" body="${3:-}" out
+    local args=(-sk -m 40 -X "$method" -H "Authorization: Bearer $TOKEN" -w $'\n%{http_code}')
+    [[ -n "$body" ]] && args+=(-H 'Content-Type: application/json' -d "$body")
+    out=$(curl "${args[@]}" "$url" 2>/dev/null) || out=$'\n000'
+    API_CODE="${out##*$'\n'}"
+    API_BODY="${out%$'\n'*}"
+}
+
+api_write() {
+    if [[ $DRY_RUN -eq 1 ]]; then
+        printf '  dry   %s %s\n' "$1" "${2#http://localhost}"
+        API_CODE=200; API_BODY='{}'
+        return 0
+    fi
+    api "$@"
+}
+
+# ------------------------------------------------------------
+# state: what setup created, so clean removes only that
+# ------------------------------------------------------------
+state_get() { [[ -f "$STATE_FILE" ]] && jq -r "$1" "$STATE_FILE" 2>/dev/null || true; }
+state_init() { mkdir -p "$(dirname "$STATE_FILE")"; [[ -f "$STATE_FILE" ]] || printf '{"viewId":"","teamId":"","vms":[],"files":[],"folders":[]}\n' > "$STATE_FILE"; }
+state_update() { [[ $DRY_RUN -eq 1 ]] && return 0; local tmp; tmp=$(mktemp); jq "$@" "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"; }
+
+# ------------------------------------------------------------
+# preflight
+# ------------------------------------------------------------
+check_selected_profile() {
+    local app prof default
+    [[ -f "$SETTINGS_FILE" ]] || { warn "appsettings.Development.json not found"; return; }
+    default=$(jq -r '.Launch.ApiConfig.Profile // ""' "$SETTINGS_FILE" 2>/dev/null || true)
+    for app in player-vm-api topomojo caster-api; do
+        prof=$(jq -r --arg a "$app" '.Launch.ApiConfig.Apps[$a].Profile // empty' "$SETTINGS_FILE" 2>/dev/null || true)
+        if [[ -z "$prof" ]]; then
+            [[ "$default" == "$ENV_NAME" ]] && ok "$app uses profile '$ENV_NAME' (default)" \
+                || warn "$app has no per-app profile (default is '${default:-none}'); set ApiConfig.Apps.\"$app\".Profile to \"$ENV_NAME\" in appsettings.Development.json, then restart the AppHost"
+        elif [[ "$prof" == "$ENV_NAME" ]]; then
+            ok "$app uses profile '$ENV_NAME'"
+        else
+            warn "$app uses profile '$prof', not '$ENV_NAME'"
+        fi
+    done
+}
+
+check_player_vm_profile() {
+    local f="$PROFILE_DIR/player-vm-api.conf" rw code
+    [[ -f "$f" ]] || { bad "missing ${f#$REPO_ROOT/}"; return; }
+    [[ "$(conf_get "$f" Vsphere__Hosts__0__Enabled)" == "true" ]] && ok "player-vm-api vSphere host 0 enabled" || bad "Vsphere__Hosts__0__Enabled is not true"
+    [[ -n "$VC_HOST" ]] && ok "vCenter address: $VC_HOST" || bad "Vsphere__Hosts__0__Address is empty"
+    [[ "$(conf_get "$f" Vsphere__Hosts__0__Password)" == *'<'* ]] && bad "player-vm-api password is still a placeholder"
+    [[ "$(conf_get "$f" Proxmox__Enabled)" == "false" ]] && ok "Proxmox disabled (RewriteHost rewrites Proxmox tickets too)" \
+        || warn "Proxmox__Enabled is not false; RewriteHost would also rewrite Proxmox console tickets"
+    rw=$(conf_get "$f" RewriteHost__RewriteHostUrl)
+    if [[ "$(conf_get "$f" RewriteHost__RewriteHost)" == "true" && -n "$rw" ]]; then
+        code=$(http_code "https://$rw/")
+        [[ "$code" == 200 ]] && ok "RewriteHost -> $rw (reachable)" || warn "RewriteHost -> $rw answered HTTP $code"
+    else
+        bad "RewriteHost is not configured; ESXi consoles are not reachable from dev without it"
+    fi
+}
+
+# TopoMojo's network cleanup deletes every tagged network whose tag has no VM in THIS instance. On a shared SDDC that
+# means production networks unless the dev tenant is non-hex.
+check_topomojo_profile() {
+    local f="$PROFILE_DIR/topomojo.conf" tenant store
+    [[ -f "$f" ]] || { warn "no topomojo.conf for $ENV_NAME (TopoMojo not configured)"; return; }
+    [[ "$(conf_get "$f" Pod__Type)" == "Vsphere" ]] || { ok "topomojo.conf is not vSphere; skipping safety checks"; return; }
+    tenant=$(conf_get "$f" Core__Tenant)
+    if [[ "$tenant" =~ ^[g-z]+$ ]]; then ok "TopoMojo Core__Tenant='$tenant' (non-hex, network cleanup stays off production)"
+    else bad "TopoMojo Core__Tenant is '${tenant:-unset}'. It must be lowercase letters g-z only, or Clean() can delete production port groups/segments"; fi
+    [[ "$(conf_get "$f" Pod__PoolPath)" == "$SDDC_POOL" ]] && ok "TopoMojo pool is the sandbox pool" \
+        || bad "TopoMojo Pod__PoolPath is '$(conf_get "$f" Pod__PoolPath)', not the sandbox pool '$SDDC_POOL'"
+    for k in Pod__VmStore Pod__DiskStore Pod__IsoStore; do
+        store=$(conf_get "$f" "$k")
+        [[ "$store" == *"] $SDDC_TOPO_DIR" || "$store" == *"] $SDDC_TOPO_DIR/"* ]] && ok "$k is inside the sandbox ($store)" \
+            || bad "$k is '$store'; it must be '[$DS_NAME] $SDDC_TOPO_DIR' so TopoMojo's disks and ISOs stay out of production folders"
+    done
+    if [[ "$(conf_get "$f" Pod__IsNsxNetwork)" == "true" ]]; then
+        # With NSX networking, IsNsxNetwork alone makes LoadPortGroups throw a NullReferenceException; production
+        # also sets these companion keys, and TopoMojo then creates its own segments at runtime.
+        [[ -n "$(conf_get "$f" Pod__Uplink)" ]] && ok "Pod__Uplink=$(conf_get "$f" Pod__Uplink)" || bad "Pod__Uplink must be set when Pod__IsNsxNetwork=true (else LoadPortGroups throws)"
+        [[ -n "$(conf_get "$f" Pod__ExcludeNetworkMask)" ]] && ok "Pod__ExcludeNetworkMask is set" || warn "Pod__ExcludeNetworkMask is not set; TopoMojo may treat the SDDC's own networks as its own"
+        [[ -n "$(conf_get "$f" Pod__Vlan__Reservations__0__Name)" ]] && ok "Pod__Vlan__Reservations is set" || bad "Pod__Vlan__Reservations__0__Id=0 and __Name=bridge-net are missing"
+    fi
+    [[ "$(conf_get "$f" Pod__Password)" == *'<'* ]] && bad "TopoMojo password is still a placeholder"
+    [[ -z "$(conf_get "$f" Pod__Sddc__ApiKey)" || "$(conf_get "$f" Pod__Sddc__ApiKey)" == *'<'* ]] \
+        && warn "TopoMojo NSX values (Pod__Sddc__*) are unfilled; NSX networking cannot be tested"
+    # Browsers can't reach the private ESXi addresses in console tickets. With the querystring handler (TopoMojo's
+    # default), TopoMojo swaps the ticket host for Core__ConsoleHost, the same proxy player-vm-api's RewriteHost uses.
+    local handler proxy chost
+    handler=$(conf_get "$f" Pod__TicketUrlHandler); handler=${handler:-querystring}
+    proxy=$(conf_get "$PROFILE_DIR/player-vm-api.conf" RewriteHost__RewriteHostUrl)
+    chost=$(conf_get "$f" Core__ConsoleHost)
+    if [[ "${handler,,}" == querystring ]]; then
+        if [[ -z "$chost" ]]; then bad "TopoMojo Core__ConsoleHost is unset; its consoles point at private ESXi addresses and time out (set it to ${proxy:-the console proxy})"
+        elif [[ -n "$proxy" && "$chost" != "$proxy" ]]; then warn "TopoMojo Core__ConsoleHost is '$chost', player-vm-api RewriteHost uses '$proxy'"
+        else ok "TopoMojo Core__ConsoleHost=$chost"; fi
+    fi
+    [[ "$(conf_get "$f" Core__Expirations__DryRun)" == "true" ]] && warn "Core__Expirations__DryRun is true; expirations will not really delete sandbox VMs"
+}
+
+check_caster_profile() {
+    local f="$PROFILE_DIR/caster-api.conf" srv want
+    [[ -f "$f" ]] || { warn "no caster-api.conf for $ENV_NAME (Caster not configured)"; return; }
+    srv=$(conf_get "$f" Terraform__EnvironmentVariables__Direct__VSPHERE_SERVER)
+    want=$(conf_get "$PROFILE_DIR/player-vm-api.conf" Vsphere__Hosts__0__Address)
+    [[ -n "$srv" && "$srv" == "$want" ]] && ok "Caster vSphere server matches player-vm-api: $srv" || warn "Caster VSPHERE_SERVER is '$srv', player-vm-api uses '$want'"
+    [[ "$(conf_get "$f" Terraform__EnvironmentVariables__Direct__VSPHERE_PASSWORD)" == *'<'* ]] && bad "Caster vSphere password is still a placeholder"
+    # Caster passes only VSPHERE_SERVER/USER/PASSWORD to Terraform. The pool is chosen inside the Design's HCL.
+    warn "Caster Designs for the sandbox must look up the sandbox pool ($(basename "$SDDC_POOL")) by name (data \"vsphere_resource_pool\"); there is no env var for it"
+}
+
+check_services() {
+    local entry name url code
+    for entry in "Player API|$PLAYER_API/api/health/ready" "Player VM API|$VM_API/api/health/ready" "TopoMojo API|$TOPO_API/api/health/version"; do
+        name="${entry%%|*}"; url="${entry#*|}"
+        code=$(http_code "$url")
+        [[ "$code" == 200 ]] && ok "$name is up" || warn "$name answered HTTP $code at ${url#http://localhost}"
+    done
+}
+
+check_vcenter() {
+    if [[ $HAVE_GOVC -eq 0 && $DRY_RUN -eq 0 ]]; then
+        warn "govc is not installed; setup/clean need it (or use --dry-run and run the printed commands)"
+        return
+    fi
+    if vc_read about >/dev/null; then ok "logged in to $VC_HOST as $VC_USER"; else
+        [[ $DRY_RUN -eq 1 ]] || bad "could not log in to $VC_HOST with the profile login"; return; fi
+    vc_read pool.info "$SDDC_GOVC_POOL" >/dev/null && ok "sandbox pool exists: $SDDC_POOL" || bad "sandbox pool not found: $SDDC_POOL"
+    vc_read datastore.info "$DS_NAME" >/dev/null && ok "datastore exists: $DS_NAME" || bad "datastore not found: $DS_NAME"
+}
+
+cmd_preflight() {
+    printf 'Preflight for %s\n' "$ENV_NAME"
+    [[ -d "$PROFILE_DIR" ]] || { bad "no profile directory ${PROFILE_DIR#$REPO_ROOT/} (run scripts/configure-hypervisors.sh)"; return 1; }
+    load_vcenter
+    check_selected_profile
+    check_player_vm_profile
+    check_topomojo_profile
+    check_caster_profile
+    check_vcenter
+    check_services
+    if [[ $FAILS -gt 0 ]]; then printf '\n%d check(s) failed.\n' "$FAILS"; return 1; fi
+    printf '\nPreflight passed.\n'
+}
+
+# ------------------------------------------------------------
+# images
+# ------------------------------------------------------------
+fetch() { # fetch <url> <dest>
+    [[ -s "$2" ]] && return 0
+    [[ $DRY_RUN -eq 1 ]] && { printf '  dry   download %s\n' "$1"; return 0; }
+    mkdir -p "$CACHE_DIR"
+    curl -fL --retry 3 -m 1800 -o "$2.part" "$1" && mv "$2.part" "$2"
+}
+
+verify_sha256() { # verify_sha256 <file> <SHA256SUMS url> <name in sums>
+    [[ $DRY_RUN -eq 1 ]] && return 0
+    local want got
+    want=$(curl -fsL -m 60 "$2" | awk -v n="*$3" '$2==n || $2==substr(n,2) {print $1}' | head -1)
+    [[ -n "$want" ]] || die "no checksum for $3 at $2"
+    got=$(sha256sum "$1" | awk '{print $1}')
+    [[ "$want" == "$got" ]] || { rm -f "$1"; die "checksum mismatch for $3 (deleted the download)"; }
+    ok "checksum verified: $3"
+}
+
+verify_md5() { # verify_md5 <file> <md5 file url>
+    [[ $DRY_RUN -eq 1 ]] && return 0
+    local want got
+    want=$(curl -fsL -m 60 "$2" | awk '{print $1}' | head -1)
+    got=$(md5sum "$1" | awk '{print $1}')
+    [[ -n "$want" && "$want" == "$got" ]] || { rm -f "$1"; die "checksum mismatch for $(basename "$1") (deleted the download)"; }
+    ok "checksum verified: $(basename "$1")"
+}
+
+# ------------------------------------------------------------
+# sandbox build
+# ------------------------------------------------------------
+# govc vm.info exits 0 for a VM that does not exist (and prints nothing), so test its output, not its status.
+vm_exists() { local out; out=$(vc_read vm.info "$SDDC_VM_FOLDER/$1") || return 1; [[ -n "$out" ]]; }
+vm_uuid() { vc_read object.collect -s "$SDDC_VM_FOLDER/$1" config.uuid || true; }
+
+build_sandbox() {
+    printf '\nSandbox in %s\n' "$SDDC_POOL"
+    vc_write "$SDDC_DS_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_DS_DIR"
+    # Both sub-folders are made here, before TopoMojo first connects: on vSAN the root is one storage object, and
+    # TopoMojo may not create missing parent folders itself. ISOs here share the root's space limit (vSAN default
+    # ~255 GB), so keep only TinyCore-sized test ISOs; no large ISO libraries.
+    vc_write "$SDDC_CASTER_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_CASTER_DIR"
+    vc_write "$SDDC_CASTER_DIR/iso" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_CASTER_DIR/iso"
+    vc_write "$SDDC_TOPO_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_TOPO_DIR"
+    if ! vc_read folder.info "$SDDC_VM_FOLDER" >/dev/null; then
+        vc_write "$SDDC_VM_FOLDER" folder.create "$SDDC_VM_FOLDER"
+        state_update --arg p "$SDDC_VM_FOLDER" '.folders += [$p] | .folders |= unique'
+    fi
+    ok "folders ready"
+
+    # TinyCore: an empty small VM booting the ISO
+    local iso="$CACHE_DIR/TinyCore-current.iso"
+    fetch "$TINYCORE_URL" "$iso"; [[ -s "$iso" ]] && verify_md5 "$iso" "$TINYCORE_MD5_URL"
+    # an ISO attached to a running VM is locked, so upload only when it is not already there
+    vc_read datastore.ls -ds "$DS_NAME" "$SDDC_CASTER_DIR/iso/TinyCore-current.iso" >/dev/null || \
+    vc_write "$SDDC_CASTER_DIR/iso/TinyCore-current.iso" datastore.upload -ds "$DS_NAME" "$iso" "$SDDC_CASTER_DIR/iso/TinyCore-current.iso"
+    state_update --arg p "$SDDC_CASTER_DIR/iso/TinyCore-current.iso" '.files += [$p] | .files |= unique'
+    if ! vm_exists "$NAME_TINYCORE"; then
+        vc_write "$NAME_TINYCORE" vm.create -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" \
+            -c 1 -m 256 -g otherLinux64Guest -net "$SDDC_VM_NETWORK" -on=false -disk 1GB -iso "[$DS_NAME] $SDDC_CASTER_DIR/iso/TinyCore-current.iso" "$NAME_TINYCORE"
+        state_update --arg n "$NAME_TINYCORE" '.vms += [{"name":$n}] | .vms |= unique_by(.name)'
+    fi
+    vc_write "$NAME_TINYCORE" vm.power -on "$SDDC_VM_FOLDER/$NAME_TINYCORE" || true
+    ok "$NAME_TINYCORE ready"
+
+    # Ubuntu: OVA import, marked as a template
+    local ova="$CACHE_DIR/$UBUNTU_OVA"
+    fetch "$UBUNTU_BASE/$UBUNTU_OVA" "$ova"; [[ -s "$ova" ]] && verify_sha256 "$ova" "$UBUNTU_BASE/SHA256SUMS" "$UBUNTU_OVA"
+    if ! vm_exists "$NAME_UBUNTU"; then
+        local opts="$CACHE_DIR/ubuntu-import-options.json"
+        if [[ $DRY_RUN -eq 0 ]]; then
+            govc_run import.spec "$ova" | jq --arg n "$SDDC_VM_NETWORK" '(.NetworkMapping[]?.Network) = $n | .PowerOn = false | .MarkAsTemplate = false' > "$opts"
+        fi
+        # The OVA's NIC needs a network every host can see; a failed import is a warning, not a stop, because the
+        # TinyCore VM is enough for console and firmware tests. Set SDDC_VM_NETWORK to a network the hosts share.
+        if vc_write "$NAME_UBUNTU" import.ova -options "$opts" -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" -name "$NAME_UBUNTU" "$ova"; then
+            state_update --arg n "$NAME_UBUNTU" '.vms += [{"name":$n}] | .vms |= unique_by(.name)'
+            vc_write "$NAME_UBUNTU" vm.markastemplate "$SDDC_VM_FOLDER/$NAME_UBUNTU"
+            ok "$NAME_UBUNTU ready (template)"
+        else
+            warn "$NAME_UBUNTU was not imported (network '$SDDC_VM_NETWORK' is not usable by the hosts); skipped"
+        fi
+    else
+        ok "$NAME_UBUNTU ready (template)"
+    fi
+}
+
+# ------------------------------------------------------------
+# Player registration (view, team, VMs by BIOS UUID)
+# ------------------------------------------------------------
+ensure_view() {
+    local id
+    api GET "$PLAYER_API/api/views"
+    [[ "$API_CODE" == 200 ]] || die "Player API GET /api/views returned HTTP $API_CODE"
+    id=$(jq -r --arg n "$VIEW_NAME" '[.[] | select(.name==$n)][0].id // empty' <<< "$API_BODY")
+    if [[ -z "$id" ]]; then
+        api_write POST "$PLAYER_API/api/views" "$(jq -nc --arg n "$VIEW_NAME" '{name:$n,description:"Local SDDC sandbox testing. Created by setup-crucible-sddc.sh",status:"Active",isTemplate:false,createAdminTeam:true}')"
+        [[ "$API_CODE" =~ ^2 ]] || die "could not create the view (HTTP $API_CODE): ${API_BODY:0:200}"
+        id=$(jq -r '.id // empty' <<< "$API_BODY"); [[ -n "$id" || $DRY_RUN -eq 1 ]] || die "view created but no id returned"
+        ok "created view '$VIEW_NAME' (${id:-dry-run})"
+    else
+        ok "view '$VIEW_NAME' exists ($id)"
+    fi
+    VIEW_ID="${id:-dry-run}"
+}
+
+ensure_team() {
+    local id
+    [[ "$VIEW_ID" == dry-run ]] && { TEAM_ID=dry-run; return; }
+    api GET "$PLAYER_API/api/views/$VIEW_ID/teams"
+    [[ "$API_CODE" == 200 ]] || die "Player API teams lookup returned HTTP $API_CODE"
+    id=$(jq -r '[.[] | select(.name=="Admin")][0].id // .[0].id // empty' <<< "$API_BODY")
+    [[ -n "$id" ]] || die "view has no team"
+    TEAM_ID="$id"
+    ok "team 'Admin' ($TEAM_ID)"
+}
+
+register_vm() { # register_vm <name> <uuid>
+    local name="$1" uuid="$2"
+    api GET "$VM_API/api/vms/$uuid"
+    if [[ "$API_CODE" == 200 ]]; then
+        ok "$name already registered"
+        return
+    fi
+    api_write POST "$VM_API/api/vms" "$(jq -nc --arg id "$uuid" --arg n "$name" --arg t "$TEAM_ID" --arg u "$CONSOLE_UI/vm/$uuid/console" \
+        '{id:$id,name:$n,url:$u,teamIds:[$t],embeddable:true}')"
+    [[ "$API_CODE" =~ ^2 ]] && ok "registered $name" || bad "$name registration failed (HTTP $API_CODE): ${API_BODY:0:160}"
+    state_update --arg n "$name" --arg u "$uuid" '(.vms[] | select(.name==$n)).uuid = $u'
+}
+
+register_player() {
+    printf '\nPlayer\n'
+    get_token
+    ensure_view; ensure_team
+    state_update --arg v "$VIEW_ID" --arg t "$TEAM_ID" '.viewId=$v | .teamId=$t'
+    local name uuid
+    for name in "$NAME_TINYCORE"; do   # the template is not a running VM, so only the ISO VM has a console
+        uuid=$(vm_uuid "$name")
+        if [[ -n "$uuid" ]]; then register_vm "$name" "${uuid,,}"
+        elif [[ $DRY_RUN -eq 1 ]]; then printf '  dry   register %s (BIOS UUID read from vCenter)\n' "$name"
+        else bad "could not read the BIOS UUID of $name"; fi
+    done
+}
+
+# ------------------------------------------------------------
+# console handshake check (RFB over the webmks ticket; handshake only, no input)
+# ------------------------------------------------------------
+handshake() { # handshake <uuid>
+    local uuid="$1" ticket
+    command -v node >/dev/null || { echo "skipped (node not installed)"; return 0; }
+    api GET "$VM_API/api/vms/vsphere/$uuid"
+    [[ "$API_CODE" == 200 ]] || { echo "no ticket (HTTP $API_CODE from the VM API)"; return 0; }
+    ticket=$(jq -r '.ticket // empty' <<< "$API_BODY")
+    [[ -n "$ticket" ]] || { echo "no ticket in response"; return 0; }
+    node --input-type=module - "$ticket" <<'JS'
+const ws = new WebSocket(process.argv[2], ['binary']); ws.binaryType = 'arraybuffer';
+let step = 0, done = false;
+const finish = (msg) => { if (done) return; done = true; console.log(msg); try { ws.close(); } catch {} setTimeout(() => process.exit(0), 100); };
+ws.onmessage = (e) => {
+  const b = Buffer.from(e.data); step++;
+  if (step === 1) ws.send(Buffer.from('RFB 003.008\n'));
+  else if (step === 2) ws.send(Buffer.from([1]));
+  else if (step === 3) ws.send(Buffer.from([1]));
+  else if (step === 4) { const name = b.subarray(24).toString('latin1').replace(/[^\x20-\x7e]/g, ''); finish(`console OK (server init ${b.length} bytes, VM name "${name}")`); }
+};
+ws.onclose = (e) => finish(`socket closed early (code ${e.code}) after ${step} frame(s)`);
+ws.onerror = () => finish(`websocket error after ${step} frame(s)`);
+setTimeout(() => finish(step >= 3 ? 'STALL: handshake finished but ESXi never sent the server init (try another VM or host)' : `STALL: only ${step} frame(s) received`), 10000);
+JS
+}
+
+# ------------------------------------------------------------
+# commands
+# ------------------------------------------------------------
+cmd_setup() {
+    cmd_preflight || die "preflight failed; fix the FAIL lines above first"
+    [[ $DRY_RUN -eq 1 ]] || state_init
+    build_sandbox
+    register_player
+    [[ $FAILS -eq 0 ]] || { printf '\n%d step(s) failed.\n' "$FAILS"; return 1; }
+    printf '\nTopoMojo profile values for the sandbox (%s/topomojo.conf):\n' "$ENV_NAME"
+    printf '  Pod__PoolPath=%s\n  Pod__VmStore=[%s] %s\n  Pod__DiskStore=[%s] %s\n  Pod__IsoStore=[%s] %s\n  Core__Tenant=mojotst\n' \
+        "$SDDC_POOL" "$DS_NAME" "$SDDC_TOPO_DIR" "$DS_NAME" "$SDDC_TOPO_DIR" "$DS_NAME" "$SDDC_TOPO_DIR"
+    printf '  Core__ConsoleHost=%s\n' "$(conf_get "$PROFILE_DIR/player-vm-api.conf" RewriteHost__RewriteHostUrl)"
+    printf 'Caster Designs must reference the pool %s by name in their HCL (data "vsphere_resource_pool").\n\n' "$(basename "$SDDC_POOL")"
+    [[ $DRY_RUN -eq 1 ]] || cmd_status
+}
+
+cmd_status() {
+    load_vcenter; get_token
+    local view; view=$(state_get '.viewId')
+    [[ -n "$view" ]] || die "no state for $ENV_NAME; run setup first"
+    printf 'View "%s": %s/views/%s\n' "$VIEW_NAME" "$VM_UI" "$view"
+    local name uuid
+    while read -r name uuid; do
+        [[ -n "$name" ]] || continue
+        if [[ -z "$uuid" || "$uuid" == null ]]; then printf '  %-24s no console (template or not registered)\n' "$name"; continue; fi
+        printf '  %-24s %s\n' "$name" "$(handshake "$uuid")"
+        printf '  %-24s %s/vm/%s/console\n' "" "$CONSOLE_UI" "$uuid"
+    done < <(state_get '.vms[] | "\(.name) \(.uuid // "")"')
+}
+
+cmd_clean() {
+    [[ -f "$STATE_FILE" ]] || { echo "nothing to clean for $ENV_NAME"; return 0; }
+    load_vcenter; get_token
+    local name uuid path
+    while read -r name uuid; do
+        [[ -n "$name" ]] || continue
+        if [[ -n "$uuid" && "$uuid" != null ]]; then
+            # removes only the VM API's own row; it does not call vCenter
+            api_write DELETE "$VM_API/api/vms/$uuid"
+            [[ "$API_CODE" =~ ^2 || "$API_CODE" == 404 ]] && ok "removed local row for $name" || bad "could not remove local row for $name (HTTP $API_CODE)"
+        fi
+        if vm_exists "$name" || [[ $DRY_RUN -eq 1 ]]; then
+            vc_write "$name" vm.power -off -force "$SDDC_VM_FOLDER/$name" 2>/dev/null || true
+            vc_write "$name" vm.destroy "$SDDC_VM_FOLDER/$name" && ok "destroyed $name"
+        fi
+    done < <(state_get '.vms[] | "\(.name) \(.uuid // "")"')
+    while read -r path; do
+        [[ -n "$path" ]] || continue
+        assert_deletable "$path"
+        vc_write "$path" datastore.rm -ds "$DS_NAME" "$path" && ok "removed $path"
+    done < <(state_get '.files[]?')
+    [[ $FAILS -eq 0 && $DRY_RUN -eq 0 ]] && rm -f "$STATE_FILE"
+    echo "Left in place: the Player view '$VIEW_NAME', the sandbox folders, and the image cache in $CACHE_DIR."
+    [[ $FAILS -eq 0 ]]
+}
+
+main() {
+    parse_args "$@"
+    need_tools
+    case "$CMD" in
+        preflight) cmd_preflight ;;
+        setup) cmd_setup ;;
+        status) cmd_status ;;
+        clean) cmd_clean ;;
+        reset) cmd_clean; cmd_setup ;;
+    esac
+}
+main "$@"
