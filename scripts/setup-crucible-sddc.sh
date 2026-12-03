@@ -86,8 +86,17 @@ warn() { printf '  warn  %s\n' "$*"; }
 bad()  { printf '  FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-# conf_get <file> <key>: value of KEY=value. Call it only for non-secret keys, except inside load_vcenter.
-conf_get() { grep -m1 "^$2=" "$1" 2>/dev/null | cut -d= -f2- || true; }
+# conf_get <file> <key>: value of KEY=value. Call it only for non-secret keys, except inside load_vcenter and govc_run.
+# Keys match case-insensitively and both sides are trimmed, as the AppHost reads these files; # lines are comments.
+conf_get() {
+    [[ -f "$1" ]] || return 0
+    awk -v k="$2" 'BEGIN { k = tolower(k) }
+        /^[[:space:]]*#/ { next }
+        { i = index($0, "="); if (!i) next
+          key = substr($0, 1, i - 1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+          if (tolower(key) != k) next
+          v = substr($0, i + 1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); print v; exit }' "$1"
+}
 
 parse_args() {
     [[ $# -ge 1 ]] || { usage; exit 1; }
@@ -140,8 +149,12 @@ govc_run() { # runs govc with the profile login; the password is not echoed or l
     GOVC_URL="https://$VC_HOST/sdk" GOVC_USERNAME="$VC_USER" GOVC_PASSWORD="$pw" GOVC_INSECURE=1 govc "$@"
 }
 
-# A path with . or .. components, or an empty one, could resolve outside the prefix it starts with.
-has_traversal() { [[ "/$1/" == *"/../"* || "/$1/" == *"/./"* || "$1" == *"//"* ]]; }
+# A path with . or .. components, or an empty one, could resolve outside the prefix it starts with. Backslashes count
+# as separators, because TopoMojo turns them into / when it builds datastore paths.
+has_traversal() {
+    local q="${1//\\//}"
+    [[ -z "$q" || "/$q/" == *"/../"* || "/$q/" == *"/./"* || "$q" == *"//"* ]]
+}
 
 # The guard: every vCenter WRITE names the sandbox object it touches, and it must be inside the sandbox.
 assert_sandbox() { # assert_sandbox <vm folder path | datastore dir path | vm name>
@@ -221,14 +234,17 @@ check_state_target() { # check_state_target <setup|clean>
     local vc ds
     vc=$(state_get '.vcHost // empty'); ds=$(state_get '.dsName // empty')
     if [[ -z "$vc" || -z "$ds" ]]; then
-        [[ "$1" == setup ]] || die "the state for $ENV_NAME records no vCenter or datastore (an older version made it); run setup once to record them"
-        state_update --arg v "$VC_HOST" --arg d "$DS_NAME" '.vcHost=$v | .dsName=$d'
-        return 0
+        # An older version wrote states without a target. Binding one that already lists objects to whatever the
+        # profile points at now could aim clean at another vCenter's files, so only an empty state is bound.
+        if [[ "$1" == setup && "$(state_get '(.vms | length) + (.files | length)')" == 0 ]]; then
+            state_update --arg v "$VC_HOST" --arg d "$DS_NAME" '.vcHost=$v | .dsName=$d'
+            return 0
+        fi
+        die "the state for $ENV_NAME lists objects but no vCenter or datastore (an older version made it). Check them, then add \"vcHost\" and \"dsName\" to ${STATE_FILE#$REPO_ROOT/} by hand, or delete it"
     fi
     [[ "$vc" == "$VC_HOST" ]] || die "the state for $ENV_NAME was made on vCenter $vc, but the profile now points at $VC_HOST; refusing"
     [[ "$ds" == "$DS_NAME" ]] || die "the state for $ENV_NAME was made on datastore $ds, but the profile now uses $DS_NAME; refusing"
 }
-
 # ------------------------------------------------------------
 # preflight
 # ------------------------------------------------------------
@@ -400,16 +416,28 @@ vm_uuid() { local u; u=$(vm_prop "$1" config.uuid); echo "${u,,}"; }
 # disk attached from the topomojo folder (or anywhere else) never goes with it.
 assert_disks_own() { # assert_disks_own <vm>
     [[ $DRY_RUN -eq 1 ]] && return 0
-    local vmx home disk
+    local vmx home json disks disk
     vmx=$(vm_prop "$1" config.files.vmPathName)
     [[ "$vmx" == "["*"/"* ]] || die "could not read the home folder of $1; not destroying it"
     home="${vmx%/*}/"
+    # read and parse first, so a failed read or an unexpected shape stops here instead of looking like "no disks"
+    json=$(vc_read device.info -json -vm "$SDDC_VM_FOLDER/$1") || die "could not read the disks of $1; not destroying it"
+    disks=$(jq -r '(.devices // .Devices) as $d
+        | if ($d | type) != "array" then error("no device list") else $d[] end
+        | select((.type // .Type) == "VirtualDisk") | (.backing.fileName // .Backing.FileName // "")' <<< "$json" 2>/dev/null) \
+        || die "could not parse the disks of $1; not destroying it"
     while IFS= read -r disk; do
         [[ -n "$disk" ]] || continue
         [[ "$disk" == "$home"* && "${disk#"$home"}" != */* ]] \
             || die "refusing to destroy $1: its disk '$disk' is outside its own folder ($home); detach the disk first"
-    done < <(vc_read device.info -json -vm "$SDDC_VM_FOLDER/$1" \
-        | jq -r '(.devices // .Devices // [])[] | select((.type // .Type) == "VirtualDisk") | (.backing.fileName // .Backing.FileName // "")')
+    done <<< "$disks"
+}
+# govc says "was not found" for a missing file; any other failure is a read error and stops the script.
+ds_file_exists() { # ds_file_exists <datastore path>
+    local out
+    out=$(govc_run datastore.ls -ds "$DS_NAME" "$1" 2>&1) && return 0
+    [[ "$out" == *"was not found"* ]] && return 1
+    die "could not check $1 on $DS_NAME: ${out:0:200}"
 }
 
 ensure_powered_on() { # ensure_powered_on <vm>
@@ -419,9 +447,11 @@ ensure_powered_on() { # ensure_powered_on <vm>
 }
 
 record_vm() { # record_vm <vm>: remember the VM and the UUID it was created with
-    state_update --arg n "$1" --arg u "$(vm_uuid "$1")" '.vms |= (map(select(.name != $n)) + [{"name":$n,"uuid":$u}])'
+    [[ $DRY_RUN -eq 1 ]] && return 0
+    local u; u=$(vm_uuid "$1")
+    [[ -n "$u" ]] || { bad "created $1 but could not read its UUID; it is not recorded, so clean won't remove it"; return 0; }
+    state_update --arg n "$1" --arg u "$u" '.vms |= (map(select(.name != $n)) + [{"name":$n,"uuid":$u}])'
 }
-
 build_sandbox() {
     printf '\nSandbox in %s\n' "$SDDC_POOL"
     vc_write "$SDDC_DS_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_DS_DIR"
@@ -513,8 +543,10 @@ register_vm() { # register_vm <name> <uuid>
         [[ "$API_CODE" =~ ^2 ]] || { bad "$name registration failed (HTTP $API_CODE): ${API_BODY:0:160}"; return 0; }
         ok "registered $name"
     fi
-    # recorded even when it was already registered, so clean also removes a row an earlier state made
-    state_update --arg n "$name" --arg u "$uuid" '(.vms[] | select(.name==$n)) |= (.registered = true | .uuid = (if (.uuid // "") == "" then $u else .uuid end))'
+    # .registered holds the VM API row id. It is recorded even when the row already existed, and an entry is added if the
+    # state lost the VM, so clean removes the row either way. Only setup's record_vm sets .uuid, which allows a destroy.
+    state_update --arg n "$name" --arg u "$uuid" \
+        '.vms |= (if any(.[]; .name == $n) then map(if .name == $n then .registered = $u else . end) else . + [{"name":$n,"registered":$u}] end)'
 }
 
 register_player() {
@@ -563,7 +595,8 @@ JS
 # ------------------------------------------------------------
 cmd_setup() {
     cmd_preflight || die "preflight failed; fix the FAIL lines above first"
-    if [[ $DRY_RUN -eq 0 ]]; then state_init; check_state_target setup; fi
+    [[ $DRY_RUN -eq 1 ]] || state_init
+    [[ ! -f "$STATE_FILE" ]] || check_state_target setup
     build_sandbox
     register_player
     [[ $FAILS -eq 0 ]] || { printf '\n%d step(s) failed.\n' "$FAILS"; return 1; }
@@ -580,13 +613,13 @@ cmd_status() {
     local view; view=$(state_get '.viewId')
     [[ -n "$view" ]] || die "no state for $ENV_NAME; run setup first"
     printf 'View "%s": %s/views/%s\n' "$VIEW_NAME" "$VM_UI" "$view"
-    local name uuid reg
-    while read -r name uuid reg; do
+    local name reg
+    while read -r name reg; do
         [[ -n "$name" ]] || continue
-        if [[ "$reg" != true || -z "$uuid" ]]; then printf '  %-24s no console (template or not registered)\n' "$name"; continue; fi
-        printf '  %-24s %s\n' "$name" "$(handshake "$uuid")"
-        printf '  %-24s %s/vm/%s/console\n' "" "$CONSOLE_UI" "$uuid"
-    done < <(state_get '.vms[] | "\(.name) \(.uuid // "") \(.registered // false)"')
+        if [[ -z "$reg" ]]; then printf '  %-24s no console (template or not registered)\n' "$name"; continue; fi
+        printf '  %-24s %s\n' "$name" "$(handshake "$reg")"
+        printf '  %-24s %s/vm/%s/console\n' "" "$CONSOLE_UI" "$reg"
+    done < <(state_get '.vms[] | "\(.name) \(.registered // "")"')
 }
 
 cmd_clean() {
@@ -597,37 +630,50 @@ cmd_clean() {
         [[ $HAVE_GOVC -eq 1 ]] || die "govc is not installed"
         vc_read about >/dev/null || die "could not log in to $VC_HOST; nothing was removed"
     fi
+    # Each object leaves the state once it is handled, so a rerun after a failure retries only what is left.
     local name uuid reg now path
     while read -r name uuid reg; do
         [[ -n "$name" ]] || continue
-        if [[ "$reg" == true && -n "$uuid" ]]; then
+        if [[ -n "$reg" ]]; then
             # removes only the VM API's own row; it does not call vCenter
-            api_write DELETE "$VM_API/api/vms/$uuid"
-            [[ "$API_CODE" =~ ^2 || "$API_CODE" == 404 ]] && ok "removed local row for $name" || bad "could not remove local row for $name (HTTP $API_CODE)"
-        fi
-        if [[ $DRY_RUN -eq 1 ]] || vm_exists "$name"; then
-            now=$(vm_uuid "$name")
-            if [[ $DRY_RUN -eq 0 && ( -z "$uuid" || "$now" != "$uuid" ) ]]; then
-                bad "not destroying $name: its UUID is '${now:-unknown}', but setup recorded '${uuid:-nothing}'"
-                continue
+            api_write DELETE "$VM_API/api/vms/$reg"
+            if [[ "$API_CODE" =~ ^2 || "$API_CODE" == 404 ]]; then
+                ok "removed local row for $name"
+                state_update --arg n "$name" '(.vms[] | select(.name == $n)) |= del(.registered)'
+            else
+                bad "could not remove local row for $name (HTTP $API_CODE)"; continue
             fi
+        fi
+        if [[ $DRY_RUN -eq 0 ]] && ! vm_exists "$name"; then
+            ok "$name is already gone"
+        elif now=$(vm_uuid "$name"); [[ $DRY_RUN -eq 0 && -z "$now" ]]; then
+            bad "could not read the UUID of $name; not destroying it"; continue
+        elif [[ $DRY_RUN -eq 0 && ( -z "$uuid" || "$now" != "$uuid" ) ]]; then
+            # not the VM setup created (or setup never knew its UUID): leave it alone and forget it
+            warn "not destroying $name: its UUID is '${now:-unknown}', but setup recorded '${uuid:-none}'. Dropped it from the state; delete it by hand if it is yours"
+        else
             assert_disks_own "$name"
             [[ "$(vm_prop "$name" runtime.powerState)" == poweredOff ]] || vc_write "$name" vm.power -off -force "$SDDC_VM_FOLDER/$name" || true
-            if vc_write "$name" vm.destroy "$SDDC_VM_FOLDER/$name"; then ok "destroyed $name"; else bad "could not destroy $name"; fi
-        else
-            ok "$name is already gone"
+            if vc_write "$name" vm.destroy "$SDDC_VM_FOLDER/$name"; then ok "destroyed $name"; else bad "could not destroy $name"; continue; fi
         fi
-    done < <(state_get '.vms[] | "\(.name) \(.uuid // "") \(.registered // false)"')
+        state_update --arg n "$name" '.vms |= map(select(.name != $n))'
+    done < <(state_get '.vms[] | "\(.name) \(.uuid // "") \(.registered // "")"')
     while read -r path; do
         [[ -n "$path" ]] || continue
         assert_deletable "$path"
-        if vc_write "$path" datastore.rm -ds "$DS_NAME" "$path"; then ok "removed $path"; else bad "could not remove $path"; fi
+        if [[ $DRY_RUN -eq 0 ]] && ! ds_file_exists "$path"; then
+            ok "$path is already gone"
+        elif vc_write "$path" datastore.rm -ds "$DS_NAME" "$path"; then
+            ok "removed $path"
+        else
+            bad "could not remove $path"; continue
+        fi
+        state_update --arg p "$path" '.files |= map(select(. != $p))'
     done < <(state_get '.files[]?')
     echo "Left in place: the Player view '$VIEW_NAME', the sandbox folders, and the image cache in $CACHE_DIR."
-    if [[ $FAILS -gt 0 ]]; then printf '%d step(s) failed; kept %s so clean can be rerun.\n' "$FAILS" "${STATE_FILE#$REPO_ROOT/}"; return 1; fi
+    if [[ $FAILS -gt 0 ]]; then printf '%d step(s) failed; what is left stays in %s, so clean can be rerun.\n' "$FAILS" "${STATE_FILE#$REPO_ROOT/}"; return 1; fi
     [[ $DRY_RUN -eq 1 ]] || rm -f "$STATE_FILE"
 }
-
 main() {
     parse_args "$@"
     need_tools

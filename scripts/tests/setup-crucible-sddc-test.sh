@@ -19,14 +19,19 @@ printf '%s\n' "$*" >> "$FAKE/log"
 cmd=$1; shift
 last=${*: -1}; name=${last##*/}
 case "$cmd" in
-    about|datastore.mkdir|folder.info|folder.create|datastore.upload|vm.power|vm.markastemplate) exit 0 ;;
+    about|datastore.mkdir|folder.info|folder.create|vm.power|vm.markastemplate) exit 0 ;;
     vm.info) [[ -n "${FAKE_VMINFO_FAIL:-}" ]] && exit 1; [[ -f "$FAKE/vm-$name" ]] && echo "Name: $name"; exit 0 ;;
-    object.collect) vm=${2##*/}; [[ -f "$FAKE/$vm.$3" ]] && cat "$FAKE/$vm.$3"; exit 0 ;;
-    device.info) cat "$FAKE/$name.devices" 2>/dev/null || echo '{"devices":[]}'; exit 0 ;;
+    object.collect) vm=${2##*/}; [[ -n "${FAKE_UUID_FAIL:-}" && $3 == config.uuid ]] && exit 1
+        [[ -f "$FAKE/$vm.$3" ]] && cat "$FAKE/$vm.$3"; exit 0 ;;
+    device.info) [[ -n "${FAKE_DEVINFO_FAIL:-}" ]] && exit 1; [[ -n "${FAKE_DEVINFO_BAD:-}" ]] && { echo '{}'; exit 0; }
+        cat "$FAKE/$name.devices" 2>/dev/null || echo '{"devices":[]}'; exit 0 ;;
     vm.create) touch "$FAKE/vm-$name"; echo "4230AAAA-0000-0000-0000-00000000000$((RANDOM % 9))" > "$FAKE/$name.config.uuid"; exit 0 ;;
-    vm.destroy) exit "${FAKE_DESTROY_RC:-0}" ;;
-    datastore.rm) exit "${FAKE_RM_RC:-0}" ;;
-    datastore.ls) exit "${FAKE_LS_RC:-1}" ;;
+    vm.destroy) rc=${FAKE_DESTROY_RC:-0}; [[ $rc == 0 ]] && rm -f "$FAKE/vm-$name"; exit "$rc" ;;
+    # datastore files live under $FAKE/ds/<path>
+    datastore.upload) mkdir -p "$(dirname "$FAKE/ds/$4")"; touch "$FAKE/ds/$4"; exit 0 ;;
+    datastore.rm) rc=${FAKE_RM_RC:-0}; [[ $rc == 0 ]] && rm -f "$FAKE/ds/$3"; exit "$rc" ;;
+    datastore.ls) [[ -n "${FAKE_LS_ERR:-}" ]] && { echo "govc: connection refused" >&2; exit 1; }
+        [[ -e "$FAKE/ds/$3" ]] && { echo "${3##*/}"; exit 0; }; echo "govc: file [ds] $3 was not found" >&2; exit 1 ;;
     import.spec) echo '{}' ;;
     import.ova) exit 1 ;;
     *) echo "fake govc: unexpected $cmd" >&2; exit 2 ;;
@@ -64,17 +69,18 @@ vm() { # vm <name> <uuid> <home-uuid-folder> [disk path]
     printf '{"devices":[{"type":"VirtualCdrom","backing":{"fileName":"[ds] crucible-dev/caster/iso/x.iso"}},{"type":"VirtualDisk","backing":{"fileName":"%s"}}]}\n' "${4:-[ds] $3/$1.vmdk}" > "$FAKE/$1.devices"
 }
 
-reset_fake() { rm -f "$FAKE"/vm-* "$FAKE"/*.config.* "$FAKE"/*.runtime.* "$FAKE"/*.devices "$FAKE/log" "$WORK/state.json"; touch "$FAKE/log"; }
+reset_fake() { rm -rf "$FAKE"/vm-* "$FAKE"/*.config.* "$FAKE"/*.runtime.* "$FAKE"/*.devices "$FAKE/log" "$FAKE/ds" "$WORK/state.json"; touch "$FAKE/log"; }
+ds_file() { mkdir -p "$(dirname "$FAKE/ds/$1")"; touch "$FAKE/ds/$1"; }
 
 # ---------------------------------------------------------------- guards
-for p in crucible-dev/caster/../topomojo/base.vmdk crucible-dev/topomojo/base.vmdk crucible-dev/other.iso crucible-dev/caster/./x crucible-dev//caster/x; do
+for p in crucible-dev/caster/../topomojo/base.vmdk 'crucible-dev/caster/..\topomojo\base.vmdk' crucible-dev/topomojo/base.vmdk crucible-dev/other.iso crucible-dev/caster/./x crucible-dev//caster/x ''; do
     out=$(run "assert_deletable '$p'; echo ALLOWED") || true
     [[ "$out" != *ALLOWED* ]] || fail "assert_deletable allowed $p"
 done
 out=$(run "assert_deletable crucible-dev/caster/iso/x.iso; echo ALLOWED"); [[ "$out" == *ALLOWED* ]] || fail "assert_deletable refused a caster file: $out"
 out=$(run "assert_sandbox crucible-dev/caster/../../prod; echo ALLOWED") || true; [[ "$out" != *ALLOWED* ]] || fail "assert_sandbox allowed traversal"
 out=$(run "assert_sandbox prod-folder; echo ALLOWED") || true; [[ "$out" != *ALLOWED* ]] || fail "assert_sandbox allowed a path outside the sandbox"
-pass "write and delete guards refuse traversal, topomojo and outside paths"
+pass "write and delete guards refuse traversal (/ or \), empty, topomojo and outside paths"
 
 out=$(POOL=Data/Clus/My-Pool run 'echo "$SDDC_GOVC_POOL"'); [[ "$out" == /Data/host/Clus/Resources/My-Pool ]] || fail "govc pool not derived: $out"
 pass "the govc pool path is derived from SDDC_POOL"
@@ -84,7 +90,7 @@ topo ""
 out=$(run 'check_topomojo_profile; echo "rc=$? fails=$FAILS"'); [[ "$out" == *"rc=0 fails=0"* ]] || fail "valid profile without Expirations DryRun: $out"
 pass "TopoMojo checks return success when Core__Expirations__DryRun is unset"
 
-for bad_line in 'Pod__DiskStore=[ds] crucible-dev/topomojo/../../prod' 'Pod__IsoStore=[other] crucible-dev/topomojo' 'Core__Tenant=mad' 'Core__Tenant=Mojo' 'Pod__PoolPath=DC/Cl/Other'; do
+for bad_line in 'Pod__DiskStore=[ds] crucible-dev/topomojo/../../prod' 'Pod__VmStore=[ds] crucible-dev/topomojo/..\..\prod' 'Pod__IsoStore=[other] crucible-dev/topomojo' 'Core__Tenant=mad' 'Core__Tenant=Mojo' 'Pod__PoolPath=DC/Cl/Other'; do
     key=${bad_line%%=*}; topo ""; grep -v "^$key=" "$PROFILE/topomojo.conf" > "$WORK/t" && { cat "$WORK/t"; echo "$bad_line"; } > "$PROFILE/topomojo.conf"
     out=$(run 'check_topomojo_profile; echo "fails=$FAILS"'); [[ "$out" != *"fails=0"* ]] || fail "accepted $bad_line"
 done
@@ -94,41 +100,67 @@ printf 'Pod__Url=https://vc1/sdk\nPod__HypervisorType=Vsphere\n' > "$PROFILE/top
 out=$(run 'check_topomojo_profile; echo "fails=$FAILS"'); [[ "$out" != *"fails=0"* ]] || fail "skipped checks for a vSphere profile without Pod__Type: $out"
 printf 'Pod__Url=https://pve:8006\nPod__HypervisorType=Proxmox\n' > "$PROFILE/topomojo.conf"
 out=$(run 'check_topomojo_profile; echo "fails=$FAILS"'); [[ "$out" == *"fails=0"* ]] || fail "Proxmox profile was checked: $out"
-pass "TopoMojo checks follow Pod__Url and Pod__HypervisorType, not Pod__Type"
+printf ' pod__url = https://vc1/sdk\nPod__HypervisorType = Vsphere\n# Core__Tenant=mojotst\n' > "$PROFILE/topomojo.conf"
+out=$(run 'check_topomojo_profile; echo "fails=$FAILS"'); [[ "$out" != *"fails=0"* ]] || fail "spaced or lowercase keys skipped the checks, or a comment counted: $out"
+pass "TopoMojo checks follow Pod__Url and Pod__HypervisorType (keys trimmed, any case), not Pod__Type"
 
 # ---------------------------------------------------------------- setup records only what it made
-reset_fake; mkdir -p "$WORK/cache"; echo iso > "$WORK/cache/TinyCore-15.0.iso"
-FAKE_LS_RC=0 run 'state_init; check_state_target setup; verify_pinned_sha256() { :; }; fetch() { :; }; build_sandbox' > /dev/null || true
+reset_fake; mkdir -p "$WORK/cache"; echo iso > "$WORK/cache/TinyCore-15.0.iso"; ds_file crucible-dev/caster/iso/TinyCore-15.0.iso
+run 'state_init; check_state_target setup; verify_pinned_sha256() { :; }; fetch() { :; }; build_sandbox' > /dev/null || true
 [[ "$(jq -c .files "$WORK/state.json")" == '[]' ]] || fail "an ISO already on the datastore was recorded for deletion"
 jq -e '.vcHost=="vc1" and .dsName=="ds"' "$WORK/state.json" > /dev/null || fail "setup did not record the vCenter and datastore"
 jq -e '.vms[] | select(.name=="crucible-test-tinycore") | .uuid | startswith("4230aaaa")' "$WORK/state.json" > /dev/null || fail "setup did not record the new VM's UUID"
 pass "setup records the target and new VM UUIDs, and not an ISO it didn't upload"
 
 reset_fake
-FAKE_LS_RC=1 run 'state_init; check_state_target setup; verify_pinned_sha256() { :; }; fetch() { :; }; build_sandbox' > /dev/null || true
+run 'state_init; check_state_target setup; verify_pinned_sha256() { :; }; fetch() { :; }; build_sandbox' > /dev/null || true
 [[ "$(jq -c .files "$WORK/state.json")" == '["crucible-dev/caster/iso/TinyCore-15.0.iso"]' ]] || fail "an uploaded ISO was not recorded"
 pass "setup records an ISO it uploaded"
+
+reset_fake; state '{"viewId":"x","vms":[{"name":"crucible-test-a","uuid":"u1"}],"files":[]}'
+if run 'check_state_target setup' > "$WORK/out"; then fail "setup bound an old state that lists objects"; fi
+jq -e 'has("vcHost") | not' "$WORK/state.json" > /dev/null || fail "an old state was stamped with the current target"
+pass "setup won't bind an old state that already lists objects to the current target"
+
+reset_fake; state '{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[],"files":[]}'
+run 'api() { API_CODE=200; API_BODY="{}"; }; register_vm crucible-test-a abc' > /dev/null
+jq -e '.vms == [{"name":"crucible-test-a","registered":"abc"}]' "$WORK/state.json" > /dev/null || fail "an existing registration was not recorded: $(cat "$WORK/state.json")"
+pass "a registration that already existed is recorded even when the state lost the VM"
 
 # ---------------------------------------------------------------- clean
 S='{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[{"name":"crucible-test-a","uuid":"u1"}],"files":["crucible-dev/caster/iso/x.iso"]}'
 
-reset_fake; state "$S"; vm crucible-test-a u1 home1
+reset_fake; state "$S"; vm crucible-test-a u1 home1; ds_file crucible-dev/caster/iso/x.iso
 run cmd_clean > "$WORK/out" || fail "clean failed: $(cat "$WORK/out")"
 grep -q '^vm.destroy .*/crucible-test-a$' "$FAKE/log" || fail "the VM was not destroyed"
 grep -q '^datastore.rm -ds ds crucible-dev/caster/iso/x.iso$' "$FAKE/log" || fail "the recorded file was not removed"
 [[ ! -f "$WORK/state.json" ]] || fail "state kept after a clean run"
 pass "clean destroys recorded VMs, removes recorded files and drops the state"
 
-reset_fake; state "$S"; vm crucible-test-a u2 home1
-if run cmd_clean > "$WORK/out"; then fail "clean succeeded with a changed UUID"; fi
+reset_fake; state "$S"; vm crucible-test-a u2 home1; ds_file crucible-dev/caster/iso/x.iso
+run cmd_clean > "$WORK/out" || fail "clean failed on a changed UUID: $(cat "$WORK/out")"
 ! grep -q '^vm.destroy' "$FAKE/log" || fail "destroyed a VM whose UUID changed"
-[[ -f "$WORK/state.json" ]] || fail "state dropped after a refused destroy"
-pass "clean leaves a VM alone, and keeps the state, when its UUID changed"
+grep -q "not destroying crucible-test-a" "$WORK/out" || fail "no warning for a changed UUID"
+reset_fake; state '{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[{"name":"crucible-test-a"}],"files":[]}'; vm crucible-test-a u1 home1
+run cmd_clean > "$WORK/out" || fail "clean failed on an entry with no UUID"
+! grep -q '^vm.destroy' "$FAKE/log" || fail "destroyed a VM setup never recorded a UUID for"
+pass "clean leaves a VM alone, and forgets it, when its UUID changed or was never recorded"
+
+reset_fake; state "$S"; vm crucible-test-a u1 home1
+if FAKE_UUID_FAIL=1 run cmd_clean > "$WORK/out"; then fail "clean succeeded although the UUID could not be read"; fi
+! grep -q '^vm.destroy' "$FAKE/log" || fail "destroyed a VM whose UUID could not be read"
+jq -e '.vms | length == 1' "$WORK/state.json" > /dev/null || fail "dropped a VM whose UUID could not be read"
+pass "clean keeps a VM, and fails, when its UUID can't be read"
 
 reset_fake; state "$S"; vm crucible-test-a u1 home1 "[ds] topo-ns/crucible-dev/topomojo/base.vmdk"
 if run cmd_clean > "$WORK/out"; then fail "clean succeeded with a foreign disk attached"; fi
 ! grep -q '^vm.destroy' "$FAKE/log" || fail "destroyed a VM with a disk outside its folder"
-pass "clean refuses to destroy a VM with a disk outside its own folder"
+for mode in FAKE_DEVINFO_FAIL FAKE_DEVINFO_BAD; do
+    reset_fake; state "$S"; vm crucible-test-a u1 home1 "[ds] topo-ns/crucible-dev/topomojo/base.vmdk"
+    if (export "$mode=1"; run cmd_clean > "$WORK/out"); then fail "clean succeeded with $mode"; fi
+    ! grep -q '^vm.destroy' "$FAKE/log" || fail "destroyed a VM whose disks could not be read ($mode)"
+done
+pass "clean refuses to destroy a VM with a disk outside its own folder, or whose disks can't be read"
 
 reset_fake; state "${S/\"vc1\"/\"vc-other\"}"; vm crucible-test-a u1 home1
 if run cmd_clean > "$WORK/out"; then fail "clean ran against another vCenter"; fi
@@ -140,17 +172,31 @@ pass "clean refuses a state made on another vCenter, or with no recorded target"
 reset_fake; state "$S"; vm crucible-test-a u1 home1
 if FAKE_DESTROY_RC=1 run cmd_clean > "$WORK/out"; then fail "clean succeeded although destroy failed"; fi
 [[ -f "$WORK/state.json" ]] || fail "state dropped after a failed destroy"
-reset_fake; state "$S"; vm crucible-test-a u1 home1
+reset_fake; state "$S"; vm crucible-test-a u1 home1; ds_file crucible-dev/caster/iso/x.iso
 if FAKE_RM_RC=1 run cmd_clean > "$WORK/out"; then fail "clean succeeded although rm failed"; fi
 [[ -f "$WORK/state.json" ]] || fail "state dropped after a failed rm"
+reset_fake; state "$S"; vm crucible-test-a u1 home1; ds_file crucible-dev/caster/iso/x.iso
+if FAKE_LS_ERR=1 run cmd_clean > "$WORK/out"; then fail "clean succeeded although the datastore could not be read"; fi
+jq -e '.files | length == 1' "$WORK/state.json" > /dev/null || fail "dropped a file it could not check"
 reset_fake; state "$S"; vm crucible-test-a u1 home1
 if FAKE_VMINFO_FAIL=1 run cmd_clean > "$WORK/out"; then fail "clean succeeded although vCenter could not be read"; fi
 [[ -f "$WORK/state.json" ]] || fail "state dropped after a failed read"
 pass "clean keeps the state and fails when a destroy, a remove or a read fails"
 
+reset_fake; state "$S"; vm crucible-test-a u1 home1; ds_file crucible-dev/caster/iso/x.iso
+if FAKE_DESTROY_RC=1 run cmd_clean > "$WORK/out"; then fail "first clean should fail"; fi
+jq -e '.files == [] and (.vms | length == 1)' "$WORK/state.json" > /dev/null || fail "after a partial clean the state should list only the VM: $(cat "$WORK/state.json")"
+run cmd_clean > "$WORK/out" || fail "the retry failed: $(cat "$WORK/out")"
+[[ ! -f "$WORK/state.json" ]] || fail "state kept after a successful retry"
+pass "a clean rerun after a partial failure retries only what is left"
+
 # ---------------------------------------------------------------- dry run
 reset_fake; vm crucible-test-a u1 home1
 out=$(run 'DRY_RUN=1; echo "uuid=[$(vm_uuid crucible-test-a 2>/dev/null)]"'); [[ "$out" == *"uuid=[]"* ]] || fail "dry-run vm_uuid captured text: $out"
 pass "dry-run reads return nothing to callers"
+
+state "${S/\"vc1\"/\"vc-other\"}"
+if run 'DRY_RUN=1; [[ ! -f "$STATE_FILE" ]] || check_state_target setup' > "$WORK/out"; then fail "setup --dry-run ignored a state made on another vCenter"; fi
+pass "setup --dry-run also refuses a state made on another vCenter"
 
 printf '\n%d checks passed\n' "$PASSES"
