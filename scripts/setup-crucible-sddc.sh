@@ -87,10 +87,12 @@ bad()  { printf '  FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 # conf_get <file> <key>: value of KEY=value. Call it only for non-secret keys, except inside load_vcenter and govc_run.
-# Keys match case-insensitively and both sides are trimmed, as the AppHost reads these files; # lines are comments.
+# Keys match case-insensitively and both sides are trimmed, and a UTF-8 BOM is dropped, as the AppHost reads these
+# files; # lines are comments.
 conf_get() {
     [[ -f "$1" ]] || return 0
     awk -v k="$2" 'BEGIN { k = tolower(k) }
+        NR == 1 { sub(/^\xef\xbb\xbf/, "") }
         /^[[:space:]]*#/ { next }
         { i = index($0, "="); if (!i) next
           key = substr($0, 1, i - 1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
@@ -224,7 +226,7 @@ api_write() {
 # ------------------------------------------------------------
 # state: what setup created, so clean removes only that
 # ------------------------------------------------------------
-state_get() { [[ -f "$STATE_FILE" ]] && jq -r "$1" "$STATE_FILE" 2>/dev/null || true; }
+state_get() { [[ -f "$STATE_FILE" ]] && jq -r "$@" "$STATE_FILE" 2>/dev/null || true; }   # state_get [jq args] <filter>
 state_init() { mkdir -p "$(dirname "$STATE_FILE")"; [[ -f "$STATE_FILE" ]] || printf '{"vcHost":"","dsName":"","viewId":"","vms":[],"files":[]}\n' > "$STATE_FILE"; }
 state_update() { [[ $DRY_RUN -eq 1 ]] && return 0; local tmp; tmp=$(mktemp); jq "$@" "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"; }
 
@@ -245,6 +247,7 @@ check_state_target() { # check_state_target <setup|clean>
     [[ "$vc" == "$VC_HOST" ]] || die "the state for $ENV_NAME was made on vCenter $vc, but the profile now points at $VC_HOST; refusing"
     [[ "$ds" == "$DS_NAME" ]] || die "the state for $ENV_NAME was made on datastore $ds, but the profile now uses $DS_NAME; refusing"
 }
+
 # ------------------------------------------------------------
 # preflight
 # ------------------------------------------------------------
@@ -409,6 +412,7 @@ vm_exists() {
     local out; out=$(govc_run vm.info "$SDDC_VM_FOLDER/$1" 2>/dev/null) || die "could not read $1 from vCenter"
     [[ -n "$out" ]]
 }
+
 vm_prop() { vc_read object.collect -s "$SDDC_VM_FOLDER/$1" "$2" || true; }   # vm_prop <vm> <property>
 vm_uuid() { local u; u=$(vm_prop "$1" config.uuid); echo "${u,,}"; }
 
@@ -432,12 +436,23 @@ assert_disks_own() { # assert_disks_own <vm>
             || die "refusing to destroy $1: its disk '$disk' is outside its own folder ($home); detach the disk first"
     done <<< "$disks"
 }
+
 # govc says "was not found" for a missing file; any other failure is a read error and stops the script.
 ds_file_exists() { # ds_file_exists <datastore path>
+    if [[ $DRY_RUN -eq 1 ]]; then printf '  dry   govc datastore.ls -ds %s %s\n' "$DS_NAME" "$1" >&2; return 1; fi
+    [[ $HAVE_GOVC -eq 1 ]] || die "govc is not installed"
     local out
     out=$(govc_run datastore.ls -ds "$DS_NAME" "$1" 2>&1) && return 0
     [[ "$out" == *"was not found"* ]] && return 1
     die "could not check $1 on $DS_NAME: ${out:0:200}"
+}
+
+# The sandbox names are fixed, so a second machine or profile on the same SDDC finds the first one's VMs. It uses them,
+# but only the state that created a VM may destroy it.
+warn_unowned() { # warn_unowned <vm>
+    [[ $DRY_RUN -eq 1 ]] && return 0
+    [[ -n "$(state_get --arg n "$1" '.vms[] | select(.name == $n) | .uuid // empty')" ]] && return 0
+    warn "$1 already exists and this state didn't create it (another machine or profile did?); using it, but clean here won't remove it"
 }
 
 ensure_powered_on() { # ensure_powered_on <vm>
@@ -446,12 +461,14 @@ ensure_powered_on() { # ensure_powered_on <vm>
     bad "could not power on $1"; return 1
 }
 
-record_vm() { # record_vm <vm>: remember the VM and the UUID it was created with
+record_vm() { # record_vm <vm>: remember the VM and the UUID it was created with, keeping the entry's other fields
     [[ $DRY_RUN -eq 1 ]] && return 0
     local u; u=$(vm_uuid "$1")
     [[ -n "$u" ]] || { bad "created $1 but could not read its UUID; it is not recorded, so clean won't remove it"; return 0; }
-    state_update --arg n "$1" --arg u "$u" '.vms |= (map(select(.name != $n)) + [{"name":$n,"uuid":$u}])'
+    state_update --arg n "$1" --arg u "$u" \
+        '.vms |= (if any(.[]; .name == $n) then map(if .name == $n then .uuid = $u else . end) else . + [{"name":$n,"uuid":$u}] end)'
 }
+
 build_sandbox() {
     printf '\nSandbox in %s\n' "$SDDC_POOL"
     vc_write "$SDDC_DS_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_DS_DIR"
@@ -469,7 +486,7 @@ build_sandbox() {
     fetch "$TINYCORE_URL" "$iso"; [[ -s "$iso" ]] && verify_pinned_sha256 "$iso" "$TINYCORE_SHA256"
     # An ISO attached to a running VM is locked, so upload only when it isn't there. Record it for deletion only when
     # this run uploaded it: one already there may belong to another profile's sandbox.
-    if ! vc_read datastore.ls -ds "$DS_NAME" "$ds_iso" >/dev/null; then
+    if ! ds_file_exists "$ds_iso"; then
         vc_write "$ds_iso" datastore.upload -ds "$DS_NAME" "$iso" "$ds_iso"
         state_update --arg p "$ds_iso" '.files += [$p] | .files |= unique'
     fi
@@ -477,6 +494,8 @@ build_sandbox() {
         vc_write "$NAME_TINYCORE" vm.create -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" \
             -c 1 -m 256 -g otherLinux64Guest -net "$SDDC_VM_NETWORK" -on=false -disk 1GB -iso "[$DS_NAME] $ds_iso" "$NAME_TINYCORE"
         record_vm "$NAME_TINYCORE"
+    else
+        warn_unowned "$NAME_TINYCORE"
     fi
     if ensure_powered_on "$NAME_TINYCORE"; then ok "$NAME_TINYCORE ready"; fi
 
@@ -498,6 +517,7 @@ build_sandbox() {
             warn "$NAME_UBUNTU was not imported (network '$SDDC_VM_NETWORK' is not usable by the hosts); skipped"
         fi
     else
+        warn_unowned "$NAME_UBUNTU"
         ok "$NAME_UBUNTU ready (template)"
     fi
 }
@@ -533,7 +553,14 @@ ensure_team() {
 }
 
 register_vm() { # register_vm <name> <uuid>
-    local name="$1" uuid="$2"
+    local name="$1" uuid="$2" old
+    # a row an earlier VM of this name left behind would otherwise be forgotten when the new id replaces it
+    old=$(state_get --arg n "$name" '.vms[] | select(.name == $n) | .registered // empty')
+    if [[ -n "$old" && "$old" != "$uuid" ]]; then
+        api_write DELETE "$VM_API/api/vms/$old"
+        [[ "$API_CODE" =~ ^2 || "$API_CODE" == 404 ]] && ok "removed the local row of an earlier $name" \
+            || { bad "could not remove the local row of an earlier $name (HTTP $API_CODE)"; return 0; }
+    fi
     api GET "$VM_API/api/vms/$uuid"
     if [[ "$API_CODE" == 200 ]]; then
         ok "$name already registered"
@@ -614,12 +641,12 @@ cmd_status() {
     [[ -n "$view" ]] || die "no state for $ENV_NAME; run setup first"
     printf 'View "%s": %s/views/%s\n' "$VIEW_NAME" "$VM_UI" "$view"
     local name reg
-    while read -r name reg; do
+    while IFS='|' read -r name reg; do
         [[ -n "$name" ]] || continue
         if [[ -z "$reg" ]]; then printf '  %-24s no console (template or not registered)\n' "$name"; continue; fi
         printf '  %-24s %s\n' "$name" "$(handshake "$reg")"
         printf '  %-24s %s/vm/%s/console\n' "" "$CONSOLE_UI" "$reg"
-    done < <(state_get '.vms[] | "\(.name) \(.registered // "")"')
+    done < <(state_get '.vms[] | "\(.name)|\(.registered // "")"')
 }
 
 cmd_clean() {
@@ -631,8 +658,9 @@ cmd_clean() {
         vc_read about >/dev/null || die "could not log in to $VC_HOST; nothing was removed"
     fi
     # Each object leaves the state once it is handled, so a rerun after a failure retries only what is left.
+    # Rows are '|' separated: read would merge runs of spaces and shift an empty uuid into the next field.
     local name uuid reg now path
-    while read -r name uuid reg; do
+    while IFS='|' read -r name uuid reg; do
         [[ -n "$name" ]] || continue
         if [[ -n "$reg" ]]; then
             # removes only the VM API's own row; it does not call vCenter
@@ -657,7 +685,7 @@ cmd_clean() {
             if vc_write "$name" vm.destroy "$SDDC_VM_FOLDER/$name"; then ok "destroyed $name"; else bad "could not destroy $name"; continue; fi
         fi
         state_update --arg n "$name" '.vms |= map(select(.name != $n))'
-    done < <(state_get '.vms[] | "\(.name) \(.uuid // "") \(.registered // "")"')
+    done < <(state_get '.vms[] | "\(.name)|\(.uuid // "")|\(.registered // "")"')
     while read -r path; do
         [[ -n "$path" ]] || continue
         assert_deletable "$path"
@@ -674,6 +702,7 @@ cmd_clean() {
     if [[ $FAILS -gt 0 ]]; then printf '%d step(s) failed; what is left stays in %s, so clean can be rerun.\n' "$FAILS" "${STATE_FILE#$REPO_ROOT/}"; return 1; fi
     [[ $DRY_RUN -eq 1 ]] || rm -f "$STATE_FILE"
 }
+
 main() {
     parse_args "$@"
     need_tools
@@ -685,5 +714,6 @@ main() {
         reset) cmd_clean; cmd_setup ;;
     esac
 }
+
 # run only when executed, so the tests can source the functions
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

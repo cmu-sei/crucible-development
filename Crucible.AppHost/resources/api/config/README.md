@@ -178,7 +178,10 @@ Preflight fails unless `topomojo.conf` keeps TopoMojo inside the sandbox:
 `clean` deletes files only under `<SDDC_DS_DIR>/caster`, never under
 `<SDDC_DS_DIR>/topomojo`, which TopoMojo manages. It refuses a state file made on another
 vCenter or datastore, and destroys a VM only when its UUID matches the one setup recorded
-and all its disks are in its own folder. On vSAN each VM's home folder is a
+and all its disks are in its own folder.
+
+The seed VM names are fixed, so every machine pointed at the same SDDC shares one sandbox.
+Only the machine whose setup created a VM can remove it; setup elsewhere uses it and warns. On vSAN each VM's home folder is a
 separate folder at the datastore root, named after the VM; deleting the VM removes it.
 Keep large ISO libraries out of the sandbox folder, which shares one vSAN object's
 space limit.

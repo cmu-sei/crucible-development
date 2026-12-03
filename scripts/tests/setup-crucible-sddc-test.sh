@@ -50,7 +50,7 @@ run() {
       # shellcheck source=/dev/null
       source "$SCRIPT"
       ENV_NAME=t; PROFILE_DIR="$PROFILE"; STATE_FILE="$WORK/state.json"; VIEW_NAME=v; CACHE_DIR="$WORK/cache"
-      get_token() { :; }; api_write() { API_CODE=204; API_BODY='{}'; }
+      get_token() { :; }; api_write() { printf 'api %s %s\n' "$1" "$2" >> "$FAKE/log"; API_CODE=204; API_BODY='{}'; }
       load_vcenter
       eval "$1" ) 2>&1
 }
@@ -104,6 +104,11 @@ printf ' pod__url = https://vc1/sdk\nPod__HypervisorType = Vsphere\n# Core__Tena
 out=$(run 'check_topomojo_profile; echo "fails=$FAILS"'); [[ "$out" != *"fails=0"* ]] || fail "spaced or lowercase keys skipped the checks, or a comment counted: $out"
 pass "TopoMojo checks follow Pod__Url and Pod__HypervisorType (keys trimmed, any case), not Pod__Type"
 
+cp "$PROFILE/player-vm-api.conf" "$WORK/pv"; { printf '\xef\xbb\xbf'; cat "$WORK/pv"; } > "$PROFILE/player-vm-api.conf"
+out=$(run 'echo "host=$VC_HOST"'); cp "$WORK/pv" "$PROFILE/player-vm-api.conf"
+[[ "$out" == *"host=vc1"* ]] || fail "a UTF-8 BOM hid the first key: $out"
+pass "profile files with a UTF-8 BOM read like the AppHost reads them"
+
 # ---------------------------------------------------------------- setup records only what it made
 reset_fake; mkdir -p "$WORK/cache"; echo iso > "$WORK/cache/TinyCore-15.0.iso"; ds_file crucible-dev/caster/iso/TinyCore-15.0.iso
 run 'state_init; check_state_target setup; verify_pinned_sha256() { :; }; fetch() { :; }; build_sandbox' > /dev/null || true
@@ -116,6 +121,18 @@ reset_fake
 run 'state_init; check_state_target setup; verify_pinned_sha256() { :; }; fetch() { :; }; build_sandbox' > /dev/null || true
 [[ "$(jq -c .files "$WORK/state.json")" == '["crucible-dev/caster/iso/TinyCore-15.0.iso"]' ]] || fail "an uploaded ISO was not recorded"
 pass "setup records an ISO it uploaded"
+
+reset_fake; ds_file crucible-dev/caster/iso/TinyCore-15.0.iso
+if FAKE_LS_ERR=1 run 'state_init; check_state_target setup; verify_pinned_sha256() { :; }; fetch() { :; }; build_sandbox' > "$WORK/out"; then fail "setup went on after a datastore read error"; fi
+! grep -q '^datastore.upload' "$FAKE/log" || fail "setup uploaded over an ISO it could not check"
+[[ "$(jq -c .files "$WORK/state.json")" == '[]' ]] || fail "setup recorded an ISO it could not check"
+pass "setup stops, without uploading or recording, when it can't check for the ISO"
+
+reset_fake; state '{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[{"name":"crucible-test-a","registered":"old"}],"files":[]}'; vm crucible-test-a new home1
+run 'record_vm crucible-test-a; api() { API_CODE=404; }; TEAM_ID=t; register_vm crucible-test-a new' > /dev/null
+grep -q '^api DELETE .*/api/vms/old$' "$FAKE/log" || fail "the earlier VM's row was not removed"
+jq -e '.vms == [{"name":"crucible-test-a","registered":"new","uuid":"new"}]' "$WORK/state.json" > /dev/null || fail "record_vm or register_vm lost a field: $(cat "$WORK/state.json")"
+pass "a recreated VM keeps its entry's fields, and the earlier VM's row is removed"
 
 reset_fake; state '{"viewId":"x","vms":[{"name":"crucible-test-a","uuid":"u1"}],"files":[]}'
 if run 'check_state_target setup' > "$WORK/out"; then fail "setup bound an old state that lists objects"; fi
@@ -144,6 +161,10 @@ grep -q "not destroying crucible-test-a" "$WORK/out" || fail "no warning for a c
 reset_fake; state '{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[{"name":"crucible-test-a"}],"files":[]}'; vm crucible-test-a u1 home1
 run cmd_clean > "$WORK/out" || fail "clean failed on an entry with no UUID"
 ! grep -q '^vm.destroy' "$FAKE/log" || fail "destroyed a VM setup never recorded a UUID for"
+reset_fake; state '{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[{"name":"crucible-test-a","registered":"u1"}],"files":[]}'; vm crucible-test-a u1 home1
+run cmd_clean > "$WORK/out" || fail "clean failed on a registered-only entry: $(cat "$WORK/out")"
+! grep -q '^vm.destroy' "$FAKE/log" || fail "destroyed a VM this state only registered (empty uuid field shifted)"
+grep -q '^api DELETE .*/api/vms/u1$' "$FAKE/log" || fail "the registered row was not removed"
 pass "clean leaves a VM alone, and forgets it, when its UUID changed or was never recorded"
 
 reset_fake; state "$S"; vm crucible-test-a u1 home1
