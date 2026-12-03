@@ -186,14 +186,24 @@ for mode in FAKE_DEVINFO_FAIL FAKE_DEVINFO_BAD; do
     if (export "$mode=1"; run cmd_clean > "$WORK/out"); then fail "clean succeeded with $mode"; fi
     ! grep -q '^vm.destroy' "$FAKE/log" || fail "destroyed a VM whose disks could not be read ($mode)"
 done
-pass "clean refuses to destroy a VM with a disk outside its own folder, or whose disks can't be read"
+reset_fake; state "$S"; vm crucible-test-a u1 crucible-dev/topomojo/home1 "[ds] crucible-dev/topomojo/home1/crucible-test-a.vmdk"
+if run cmd_clean > "$WORK/out"; then fail "clean destroyed a VM whose home is in the topomojo folder"; fi
+! grep -q '^vm.destroy' "$FAKE/log" || fail "destroyed a VM whose home is under crucible-dev/topomojo"
+reset_fake; state "$S"; vm crucible-test-a u1 home1
+printf '{"devices":[{"type":"VirtualDisk","backing":{}}]}\n' > "$FAKE/crucible-test-a.devices"
+if run cmd_clean > "$WORK/out"; then fail "clean destroyed a VM with a disk that has no file"; fi
+! grep -q '^vm.destroy' "$FAKE/log" || fail "destroyed a VM with a disk that has no file"
+pass "clean refuses to destroy a VM with a disk outside its own folder, whose disks can't be read, or whose home isn't its own root folder"
 
 reset_fake; state "${S/\"vc1\"/\"vc-other\"}"; vm crucible-test-a u1 home1
 if run cmd_clean > "$WORK/out"; then fail "clean ran against another vCenter"; fi
 ! grep -qE '^(vm.destroy|datastore.rm)' "$FAKE/log" || fail "clean touched objects on another vCenter"
 reset_fake; state '{"viewId":"x","vms":[{"name":"crucible-test-a","uuid":"u1"}],"files":[]}'; vm crucible-test-a u1 home1
 if run cmd_clean > "$WORK/out"; then fail "clean ran on a state with no recorded target"; fi
-pass "clean refuses a state made on another vCenter, or with no recorded target"
+reset_fake; state '{"vcHost":"vc1","dsName":"ds","vms":{"crucible-test-a":{}},"files":[]}'; vm crucible-test-a u1 home1
+if run cmd_clean > "$WORK/out"; then fail "clean ran on a malformed state"; fi
+[[ -f "$WORK/state.json" ]] || fail "deleted a malformed state"
+pass "clean refuses a state made on another vCenter, with no recorded target, or malformed"
 
 reset_fake; state "$S"; vm crucible-test-a u1 home1
 if FAKE_DESTROY_RC=1 run cmd_clean > "$WORK/out"; then fail "clean succeeded although destroy failed"; fi

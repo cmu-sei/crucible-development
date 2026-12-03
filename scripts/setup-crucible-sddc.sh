@@ -424,14 +424,19 @@ assert_disks_own() { # assert_disks_own <vm>
     vmx=$(vm_prop "$1" config.files.vmPathName)
     [[ "$vmx" == "["*"/"* ]] || die "could not read the home folder of $1; not destroying it"
     home="${vmx%/*}/"
+    # setup's VMs live in a folder of their own at the root of the profile's datastore; anything else isn't one of them
+    local rel="${home#"[$DS_NAME] "}"
+    [[ "$home" == "[$DS_NAME] "* && "$rel" =~ ^[^/]+/$ && "${rel%/}" != "$SDDC_DS_DIR" ]] && ! has_traversal "${rel%/}" \
+        || die "refusing to destroy $1: its home folder $home is not a root folder of its own on $DS_NAME"
     # read and parse first, so a failed read or an unexpected shape stops here instead of looking like "no disks"
     json=$(vc_read device.info -json -vm "$SDDC_VM_FOLDER/$1") || die "could not read the disks of $1; not destroying it"
     disks=$(jq -r '(.devices // .Devices) as $d
         | if ($d | type) != "array" then error("no device list") else $d[] end
-        | select((.type // .Type) == "VirtualDisk") | (.backing.fileName // .Backing.FileName // "")' <<< "$json" 2>/dev/null) \
-        || die "could not parse the disks of $1; not destroying it"
+        | select((.type // .Type) == "VirtualDisk")
+        | (.backing.fileName // .Backing.FileName // "") | if . == "" then error("disk without a file") else . end' <<< "$json" 2>/dev/null) \
+        || die "could not parse the disks of $1 (or one has no file); not destroying it"
     while IFS= read -r disk; do
-        [[ -n "$disk" ]] || continue
+        [[ -n "$disk" ]] || continue   # only the empty line of a VM with no disks
         [[ "$disk" == "$home"* && "${disk#"$home"}" != */* ]] \
             || die "refusing to destroy $1: its disk '$disk' is outside its own folder ($home); detach the disk first"
     done <<< "$disks"
@@ -652,6 +657,9 @@ cmd_status() {
 
 cmd_clean() {
     [[ -f "$STATE_FILE" ]] || { echo "nothing to clean for $ENV_NAME"; return 0; }
+    # a state jq can't read would look empty, and clean would then delete it with its objects still out there
+    jq -e '(.vms | type) == "array" and (.files | type) == "array" and all(.vms[]; (.name | type) == "string")' "$STATE_FILE" >/dev/null 2>&1 \
+        || die "${STATE_FILE#$REPO_ROOT/} is not a valid state file; fix or delete it by hand"
     load_vcenter; get_token
     check_state_target clean
     if [[ $DRY_RUN -eq 0 ]]; then
