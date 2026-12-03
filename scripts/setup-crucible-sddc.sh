@@ -199,7 +199,7 @@ api_write() {
 # state: what setup created, so clean removes only that
 # ------------------------------------------------------------
 state_get() { [[ -f "$STATE_FILE" ]] && jq -r "$1" "$STATE_FILE" 2>/dev/null || true; }
-state_init() { mkdir -p "$(dirname "$STATE_FILE")"; [[ -f "$STATE_FILE" ]] || printf '{"viewId":"","teamId":"","vms":[],"files":[],"folders":[]}\n' > "$STATE_FILE"; }
+state_init() { mkdir -p "$(dirname "$STATE_FILE")"; [[ -f "$STATE_FILE" ]] || printf '{"viewId":"","vms":[],"files":[]}\n' > "$STATE_FILE"; }
 state_update() { [[ $DRY_RUN -eq 1 ]] && return 0; local tmp; tmp=$(mktemp); jq "$@" "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"; }
 
 # ------------------------------------------------------------
@@ -369,10 +369,7 @@ build_sandbox() {
     vc_write "$SDDC_CASTER_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_CASTER_DIR"
     vc_write "$SDDC_CASTER_DIR/iso" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_CASTER_DIR/iso"
     vc_write "$SDDC_TOPO_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_TOPO_DIR"
-    if ! vc_read folder.info "$SDDC_VM_FOLDER" >/dev/null; then
-        vc_write "$SDDC_VM_FOLDER" folder.create "$SDDC_VM_FOLDER"
-        state_update --arg p "$SDDC_VM_FOLDER" '.folders += [$p] | .folders |= unique'
-    fi
+    vc_read folder.info "$SDDC_VM_FOLDER" >/dev/null || vc_write "$SDDC_VM_FOLDER" folder.create "$SDDC_VM_FOLDER"
     ok "folders ready"
 
     # TinyCore: an empty small VM booting the ISO
@@ -459,7 +456,7 @@ register_player() {
     printf '\nPlayer\n'
     get_token
     ensure_view; ensure_team
-    state_update --arg v "$VIEW_ID" --arg t "$TEAM_ID" '.viewId=$v | .teamId=$t'
+    state_update --arg v "$VIEW_ID" '.viewId=$v'
     local name uuid
     for name in "$NAME_TINYCORE"; do   # the template is not a running VM, so only the ISO VM has a console
         uuid=$(vm_uuid "$name")
