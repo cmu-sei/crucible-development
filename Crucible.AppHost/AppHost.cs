@@ -1161,19 +1161,20 @@ public static partial class BuilderExtensions
             .WithEnvironment("ResourceOwnerAuthorization__Scope", "player player-vm gallery steamfitter cite caster")
             .WithEnvironment("ClientSettings__CasterApiUrl", "http://localhost:4309/")
             .WithEnvironment("ClientSettings__CasterUiUrl", "http://localhost:4310")
-            // AI drafting and Ask AI, through Bedrock with the default AWS credentials the dev container already has
+            // AI drafting and Ask AI, through Bedrock with the default AWS credentials, which the dev container needs in .devcontainer/.aws
             .WithEnvironment("Ai__Enabled", "true")
             .WithEnvironment("Ai__Region", "us-east-1")
             .WithEnvironment("Ai__ModelId", "us.anthropic.claude-sonnet-5-5")
             // news photos in articles: a Stability image model on Bedrock, offered in fewer regions than the text models
             .WithEnvironment("Ai__ImageModelId", "stability.stable-image-core-v1:1")
             .WithEnvironment("Ai__ImageRegion", "us-west-2")
-            // prices in US dollars for the AI usage estimate on each MSEL; the key is the model id with underscores for its dots and hyphens
+            // prices in US dollars for the AI usage estimate on each MSEL; the key is the model id with every character that is not a letter or digit written as an underscore; the rates are estimates, so check them against Bedrock's pricing
             .WithEnvironment("Ai__Prices__us_anthropic_claude_sonnet_5_5__InputPerMillion", "2")
             .WithEnvironment("Ai__Prices__us_anthropic_claude_sonnet_5_5__OutputPerMillion", "10")
             .WithEnvironment("Ai__Prices__us_anthropic_claude_sonnet_5_5__CacheReadPerMillion", "0.2")
+            .WithEnvironment("Ai__Prices__us_anthropic_claude_sonnet_5_5__CacheWritePerMillion", "2.5")
             .WithEnvironment("Ai__Prices__stability_stable_image_core_v1_1__PerImage", "0.04")
-            // narration and audio and video injects, voiced by Amazon Polly with the same AWS credentials
+            // narration and audio and video injects, voiced by Amazon Polly with the same AWS credentials, which also need polly:SynthesizeSpeech
             .WithEnvironment("Ai__Speech__Provider", "Polly")
             .WithEnvironment("Ai__Speech__Region", "us-east-1")
             .WithEnvironment("Ai__Prices__polly_neural__PerMillionCharacters", "16")
