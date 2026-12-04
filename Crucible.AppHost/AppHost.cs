@@ -1802,7 +1802,11 @@ public static partial class BuilderExtensions
                 .WithEnvironment("GRAYSPACE_OIDC_AUDIENCE", "grayspace")
                 .WithEnvironment("GRAYSPACE_OIDC_CA_BUNDLE", caBundle)
                 .WithEnvironment("GRAYSPACE_PUBLIC_URL", uiUrl)
-                // Earlier runs' local admin owns dev and dev2; Keycloak's admin takes the account over
+                // Names the owner of the dev/dev2 bootstrap deployments so a fresh, Keycloak-first start gives
+                // them to "admin" rather than no one. With local accounts off this creates no local account.
+                .WithEnvironment("GRAYSPACE_BOOTSTRAP_ADMIN", "admin")
+                // On a run after the plain profile, the local admin owns dev and dev2; the Keycloak admin
+                // (also "admin") takes that account over instead of getting a fresh, empty one.
                 .WithEnvironment("GRAYSPACE_OIDC_ADOPT_LOCAL", "true");
             ui.WaitFor(keycloak);
         }
