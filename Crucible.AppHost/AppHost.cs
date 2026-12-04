@@ -1810,7 +1810,7 @@ public static partial class BuilderExtensions
         {
             if (useKeycloak)
                 Console.WriteLine("GraySpace: this checkout predates Keycloak sign-in (grayspace#18); "
-                    + "update it (git -C /mnt/data/crucible/grayspace pull) for SSO. Using local seed accounts for now.");
+                    + $"update it (git -C {root} pull) for SSO. Using local seed accounts for now.");
             api.WithEnvironment("GRAYSPACE_SEED_USERS", "admin:admin,builder:builder,user:user")
                 .WithEnvironment("GRAYSPACE_SEED_PASSWORD", "grayspace-dev");
         }
