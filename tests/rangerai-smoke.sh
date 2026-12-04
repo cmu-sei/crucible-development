@@ -38,7 +38,9 @@ status=$(curl -sS --output /dev/null --write-out '%{http_code}' http://localhost
 # The app switchers and the dashboard's Swagger link use the ports the apps have here.
 switcher='map({(.id): .url}) | add | .["scenario-builder"] == "http://localhost:4330" and
   .grayspace == "http://localhost:3000" and .chronicle == "http://localhost:4320"'
-if [[ ${2:-} == keycloak ]]; then
+# A GraySpace checkout predating Keycloak sign-in (grayspace#18) keeps local accounts even under
+# RangerAI + Keycloak, as the AppHost does, so key off the same control/oidc.py the AppHost checks.
+if [[ ${2:-} == keycloak && -f /mnt/data/crucible/grayspace/grayspace-web/backend/control/oidc.py ]]; then
   # Local accounts are off: GraySpace offers only Keycloak, and its login redirects to the realm as grayspace.ui.
   curl -fsS http://localhost:3000/api/v1/auth/providers | jq -e '.providers == ["oidc"]' >/dev/null
   redirect=$(curl -fsS --output /dev/null --write-out '%{redirect_url}' 'http://localhost:3000/api/v1/auth/oidc/login')
@@ -48,14 +50,22 @@ if [[ ${2:-} == keycloak ]]; then
     echo "Expected GraySpace to redirect to Keycloak with client grayspace.ui, got $redirect" >&2
     exit 1
   fi
+  # A realm access token for admin is accepted as a bearer token and maps to the admin role. This also
+  # exercises the grayspace audience scope and GraySpace verifying the token with GRAYSPACE_OIDC_CA_BUNDLE.
+  # --insecure: Keycloak serves the local development certificate.
+  grayspace_token=$(curl -fsSk -X POST https://localhost:8443/realms/crucible/protocol/openid-connect/token \
+    -d grant_type=password -d client_id=grayspace.ui -d username=admin -d password=admin -d scope=openid |
+    jq -er '.access_token')
+  curl -fsS -H "Authorization: Bearer $grayspace_token" http://localhost:3000/api/v1/me | jq -e '.role == "admin"' >/dev/null
 else
-  # Sign in with a seeded local account through the UI's API proxy and list the simulated deployments.
+  # Sign in with a seeded local account through the UI's API proxy.
   grayspace_token=$(curl -fsS -X POST http://localhost:3000/api/v1/auth/login -H 'Content-Type: application/json' \
     -d '{"username":"admin","password":"grayspace-dev"}' | jq -er '.token')
-  curl -fsS -H "Authorization: Bearer $grayspace_token" http://localhost:3000/api/v1/deployments |
-    jq -e 'map(.id) | index("dev") != null' >/dev/null
-  curl -fsS -H "Authorization: Bearer $grayspace_token" http://localhost:3000/api/apps | jq -e "$switcher" >/dev/null
 fi
+# List the simulated deployments and check the app switcher, with whichever sign-in the profile uses.
+curl -fsS -H "Authorization: Bearer $grayspace_token" http://localhost:3000/api/v1/deployments |
+  jq -e 'map(.id) | index("dev") != null' >/dev/null
+curl -fsS -H "Authorization: Bearer $grayspace_token" http://localhost:3000/api/apps | jq -e "$switcher" >/dev/null
 curl -fsS --output /dev/null http://localhost:8010/control/docs
 # The targets are "unknown" until Prometheus's first scrape (every 5s).
 for attempt in {1..12}; do
@@ -66,7 +76,7 @@ for attempt in {1..12}; do
   [[ $attempt -lt 12 ]] || { echo "Prometheus isn't scraping GraySpace's simulated router metrics" >&2; exit 1; }
   sleep 5
 done
-echo "GraySpace API health, sign-in through the UI, simulated deployments, app switcher and Prometheus scrape targets passed."
+echo "GraySpace API health, sign-in, simulated deployments, app switcher and Prometheus scrape targets passed."
 
 if [[ ${2:-} == keycloak ]]; then
   for path in localhost:4320/api/chronicles localhost:4330/api/me localhost:4330/api/admin/scenario-types; do
