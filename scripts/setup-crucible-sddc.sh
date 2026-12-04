@@ -759,18 +759,26 @@ register_topomojo() {
         lid=$(jq -r '.id // empty' <<< "$API_BODY")
         ok "linked $NAME_TOPO_TEMPLATE into the workspace"
     fi
-    [[ $DRY_RUN -eq 0 ]] || { printf '  dry   PUT %s (set the linked template'"'"'s iso)\n' "${TOPO_API#http://}/api/template"; return 0; }
-    [[ -n "$lid" ]] || { bad "the link returned no template id, so its ISO was not set"; return 0; }
+    if [[ -z "$lid" ]]; then
+        [[ $DRY_RUN -eq 1 ]] && { printf '  dry   PUT %s (set the new link'"'"'s iso)\n' "${TOPO_API#http://}/api/template"; return 0; }
+        bad "the link returned no template id, so its ISO was not set"; return 0
+    fi
     topo_api GET "$TOPO_API/api/template/$lid"
     [[ "$API_CODE" == 200 ]] || { bad "could not read the linked template $lid (HTTP $API_CODE)"; return 0; }
-    if [[ "$(jq -r '.iso // ""' <<< "$API_BODY")" == "$TOPO_ISO" ]]; then ok "the linked template boots $TINYCORE_ISO"; return 0; fi
+    local iso; iso=$(jq -r '.iso // ""' <<< "$API_BODY")
+    if [[ "$iso" == "$TOPO_ISO" ]]; then ok "the linked template boots $TINYCORE_ISO"; return 0; fi
+    # an ISO someone chose in a workspace this state didn't create is theirs to keep
+    if [[ -n "$iso" && "$(state_get '.topomojo.workspaceId // empty')" != "$TOPO_WORKSPACE_ID" ]]; then
+        warn "the linked template boots '$iso', not $TINYCORE_ISO; this state didn't create the workspace, so it is left as it is"; return 0
+    fi
     # PUT replaces every field it takes, so send the template's current values with only iso changed
     topo_write PUT "$TOPO_API/api/template" "$(jq -c --arg iso "$TOPO_ISO" '{id,name,description,networks,iso:$iso,isHidden,guestinfo,replicas,variant}' <<< "$API_BODY")"
     [[ "$API_CODE" =~ ^2 ]] || { bad "could not set the linked template's ISO (HTTP $API_CODE): ${API_BODY:0:160}"; return 0; }
     ok "the linked template boots $TINYCORE_ISO"
 }
 
-# clean_topo <kind> <id> <name> <api path>: delete one recorded TopoMojo object if it still has its name
+# clean_topo <kind> <id> <name> <api path>: delete one recorded TopoMojo object if it still has its name.
+# Returns 0 when it is gone, 2 when it was renamed and is left in place, 1 when a read or the delete failed.
 clean_topo() {
     local kind="$1" id="$2" name="$3" now
     topo_api GET "$TOPO_API$4"
@@ -778,7 +786,7 @@ clean_topo() {
     [[ "$API_CODE" == 200 ]] || { bad "could not read TopoMojo $kind $id (HTTP $API_CODE)"; return 1; }
     now=$(jq -r '.name // empty' <<< "$API_BODY")
     if [[ "$now" != "$name" ]]; then
-        warn "not deleting TopoMojo $kind $id: it is named '$now', not '$name'. Dropped it from the state"; return 0
+        warn "not deleting TopoMojo $kind $id: it is named '$now', not '$name'. Dropped it from the state"; return 2
     fi
     topo_write DELETE "$TOPO_API$4"
     [[ "$API_CODE" =~ ^2 ]] || topo_missing || { bad "could not delete TopoMojo $kind $name (HTTP $API_CODE): ${API_BODY:0:160}"; return 1; }
@@ -794,11 +802,18 @@ clean_topomojo() {
     [[ -n "$wid$tid" ]] || return 0
     try_topo_token || { bad "could not get a TopoMojo token; the TopoMojo workspace and template stay in the state for a rerun"; return 0; }
     if [[ -n "$wid" ]]; then
-        clean_topo workspace "$wid" "$TOPO_WORKSPACE_NAME" "/api/workspace/$wid" || return 0   # the template would still be linked
+        local rc=0; clean_topo workspace "$wid" "$TOPO_WORKSPACE_NAME" "/api/workspace/$wid" || rc=$?
+        [[ $rc -eq 1 ]] && return 0   # the workspace is still there, and still links the template
         state_update 'del(.topomojo.workspaceId, .topomojo.workspaceRef)'
+        if [[ $rc -eq 2 && -n "$tid" ]]; then
+            # the renamed workspace still links the template, so TopoMojo would refuse every delete
+            warn "not deleting TopoMojo template $tid: the renamed workspace still links it. Dropped it from the state"
+            state_update 'del(.topomojo.templateId)'; return 0
+        fi
     fi
-    if [[ -n "$tid" ]] && clean_topo template "$tid" "$NAME_TOPO_TEMPLATE" "/api/template/$tid"; then
-        state_update 'del(.topomojo.templateId)'
+    if [[ -n "$tid" ]]; then
+        local rc=0; clean_topo template "$tid" "$NAME_TOPO_TEMPLATE" "/api/template/$tid" || rc=$?
+        [[ $rc -eq 1 ]] || state_update 'del(.topomojo.templateId)'
     fi
     return 0
 }

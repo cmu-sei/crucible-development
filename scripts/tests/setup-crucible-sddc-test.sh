@@ -51,7 +51,7 @@ run() {
       source "$SCRIPT"
       ENV_NAME=t; PROFILE_DIR="$PROFILE"; STATE_FILE="$WORK/state.json"; VIEW_NAME=v; CACHE_DIR="$WORK/cache"
       ASSUME_YES=${YES:-1}   # the clean tests answer yes; the prompt tests set YES=0
-      get_token() { :; }; get_topo_token() { :; }; TOPO_WORKSPACE_NAME=w; api_write() { printf 'api %s %s\n' "$1" "$2" >> "$FAKE/log"; API_CODE=204; API_BODY='{}'; }
+      get_token() { :; }; get_topo_token() { :; }; try_topo_token() { :; }; TOPO_WORKSPACE_NAME=w; api_write() { printf 'api %s %s\n' "$1" "$2" >> "$FAKE/log"; API_CODE=204; API_BODY='{}'; }
       load_vcenter
       eval "$1" ) 2>&1
 }
@@ -330,6 +330,17 @@ topo_get "api_workspaces_Term_w" '[{"id":"w1","name":"w"},{"id":"w2","name":"w"}
 if run "$TOPO_FAKE; register_topomojo" > "$WORK/out"; then fail "setup picked one of two same-name workspaces"; fi
 pass "setup stops when two workspaces have its workspace's name"
 
+topo_get "api_workspaces_Term_w" '[{"id":"w1","name":"w"}]'; topo_get "api_template_l1" "$(jq -c '.id="l1" | .iso="[ds] other.iso"' <<< "$LINKED")"; rm -f "$FAKE/log"
+run "$TOPO_FAKE; register_topomojo" > "$WORK/out" || fail "register_topomojo failed: $(cat "$WORK/out")"
+! grep -q '^api PUT' "$FAKE/log" || fail "changed an ISO someone chose in a workspace this state didn't create"
+grep -q "left as it is" "$WORK/out" || fail "no warning for a chosen ISO it left alone"
+pass "setup leaves an ISO someone chose in a reused workspace, and says so"
+
+topo_get "api_template_l1" "$(jq -c --arg iso "$ISO" '.id="l1" | .iso=$iso' <<< "$LINKED")"
+out=$(run "$TOPO_FAKE; DRY_RUN=1; api_write() { printf '  dry   %s %s\n' \"\$1\" \"\$2\"; API_CODE=200; API_BODY='{}'; }; register_topomojo")
+[[ "$out" != *"dry   PUT"* ]] || fail "setup --dry-run listed an ISO change a real run wouldn't make: $out"
+pass "setup --dry-run lists no ISO change when the link already boots TinyCore"
+
 T='{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[],"files":[],"topomojo":{"templateId":"t1","workspaceId":"w1","workspaceRef":"w1"}}'
 reset_topo; state "$T"; topo_get api_workspace_w1 '{"id":"w1","name":"w"}'; topo_get api_template_t1 '{"id":"t1","name":"crucible-test-tinycore-topomojo"}'
 run "$TOPO_FAKE; cmd_clean" > "$WORK/out" || fail "clean failed: $(cat "$WORK/out")"
@@ -341,7 +352,9 @@ reset_topo; state "$T"; topo_get api_workspace_w1 '{"id":"w1","name":"someone el
 run "$TOPO_FAKE; cmd_clean" > "$WORK/out" || fail "clean failed on a renamed workspace: $(cat "$WORK/out")"
 ! grep -q '^api DELETE /api/workspace/w1' "$FAKE/log" || fail "deleted a workspace that no longer has its name"
 grep -q "not deleting TopoMojo workspace w1" "$WORK/out" || fail "no warning for a renamed workspace"
-pass "clean leaves a recorded TopoMojo object alone, and forgets it, when its name changed"
+! grep -q '^api DELETE /api/template/t1' "$FAKE/log" || fail "tried the template while the renamed workspace still links it"
+jq -e 'has("topomojo") | not' "$WORK/state.json" 2>/dev/null > /dev/null || [[ ! -f "$WORK/state.json" ]] || fail "kept TopoMojo ids after a renamed workspace: $(cat "$WORK/state.json")"
+pass "clean leaves a renamed workspace and the template it links alone, and forgets both"
 
 reset_topo; state "$T"; topo_get api_workspace_w1 '{"id":"w1","name":"w"}'; topo_get api_template_t1 '{"id":"t1","name":"crucible-test-tinycore-topomojo"}'
 if FAKE_WRITE_CODE=500 run "$TOPO_FAKE; cmd_clean" > "$WORK/out"; then fail "clean succeeded although TopoMojo refused the deletes"; fi
