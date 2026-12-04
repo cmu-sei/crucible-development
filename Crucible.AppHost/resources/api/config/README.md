@@ -148,6 +148,58 @@ Then edit these entries in `local/vmc/` to use the datastore API for ISO uploads
 Use ISO paths appropriate to your environment. Caster needs no additional VMC-specific
 changes beyond the connection and storage values entered during setup.
 
+### Shared SDDC sandbox
+
+On an SDDC that production also uses, keep dev work in one resource pool and one
+datastore folder. `scripts/setup-crucible-sddc.sh` checks a vSphere profile for that and
+builds the sandbox:
+
+```bash
+./scripts/setup-crucible-sddc.sh preflight <profile>   # checks only
+./scripts/setup-crucible-sddc.sh setup <profile>       # folders, seed VMs, Player view, TopoMojo workspace
+./scripts/setup-crucible-sddc.sh status <profile>      # console handshake per VM
+./scripts/setup-crucible-sddc.sh clean <profile>       # lists what setup made, asks, removes it
+```
+
+Add `--dry-run` to print every vCenter and API write instead of making it. `clean` and
+`reset` list what they will remove and ask you to type `yes`. `--yes` skips the question
+for scripts; without a terminal they refuse unless it is given.
+
+The pool, datastore folder and VM folder are `SDDC_POOL`, `SDDC_DS_DIR` and
+`SDDC_VM_FOLDER`; see the script header for the defaults. Preflight warns when one is
+overridden. Setup needs `govc`. The script's guards have tests that use a fake `govc`:
+`scripts/tests/setup-crucible-sddc-test.sh`.
+
+Preflight fails unless `topomojo.conf` keeps TopoMojo inside the sandbox:
+
+| Setting | Value |
+|---------|-------|
+| `Core__Tenant` | Lowercase letters `g`-`z` only, such as `mojotst`. TopoMojo's network clean-up deletes every tagged network with no VM in its own tenant, so without one it deletes production's. |
+| `Pod__PoolPath` | The sandbox pool |
+| `Pod__VmStore`, `Pod__DiskStore`, `Pod__IsoStore` | `[<datastore>] <SDDC_DS_DIR>/topomojo` |
+| `Core__ConsoleHost` | With the default `querystring` ticket handler: the console proxy, the same host as `RewriteHost__RewriteHostUrl` in `player-vm-api.conf`. Without it, TopoMojo consoles point at private ESXi addresses and time out. |
+
+`clean` deletes files only under `<SDDC_DS_DIR>/caster`, never under
+`<SDDC_DS_DIR>/topomojo`, which TopoMojo manages. It refuses a state file made on another
+vCenter or datastore, and destroys a VM only when its UUID matches the one setup recorded
+and all its disks are in its own folder.
+
+Setup also adds a TopoMojo workspace, `crucible-test SDDC lab (<profile>)`, that links a
+stock template, `crucible-test-tinycore-topomojo`. The template boots the TinyCore ISO with
+no disk and no network, so launching the workspace deploys one VM into the sandbox pool
+without needing TopoMojo's NSX settings. Use the workspace id that `status` prints for a
+Moodle `mod_topomojo` activity. Setup copies the ISO into TopoMojo's public ISO folder,
+`<SDDC_DS_DIR>/topomojo/00000000-0000-0000-0000-000000000000`, and `clean` leaves that
+copy. `clean` deletes the workspace, with its gamespace VMs, and then the template, but only
+the ones this machine's setup created and only while they keep their names.
+
+The seed VM names are fixed, so every machine pointed at the same SDDC shares one sandbox.
+Only the machine whose setup created a VM can remove it; setup elsewhere uses it and warns.
+
+On vSAN each VM's home folder is a separate folder at the datastore root, named after
+the VM; deleting the VM removes it. Keep large ISO libraries out of the sandbox folder,
+which shares one vSAN object's space limit.
+
 ### Hybrid (Player VM and Caster)
 
 Generate two local profiles as references:
