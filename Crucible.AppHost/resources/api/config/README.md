@@ -156,7 +156,7 @@ builds the sandbox:
 
 ```bash
 ./scripts/setup-crucible-sddc.sh preflight <profile>   # checks only
-./scripts/setup-crucible-sddc.sh setup <profile>       # folders, seed VMs, Player view
+./scripts/setup-crucible-sddc.sh setup <profile>       # folders, seed VMs, Player view, TopoMojo workspace
 ./scripts/setup-crucible-sddc.sh status <profile>      # console handshake per VM
 ./scripts/setup-crucible-sddc.sh clean <profile>       # lists what setup made, asks, removes it
 ```
@@ -183,6 +183,15 @@ Preflight fails unless `topomojo.conf` keeps TopoMojo inside the sandbox:
 `<SDDC_DS_DIR>/topomojo`, which TopoMojo manages. It refuses a state file made on another
 vCenter or datastore, and destroys a VM only when its UUID matches the one setup recorded
 and all its disks are in its own folder.
+
+Setup also adds a TopoMojo workspace, `crucible-test SDDC lab (<profile>)`, that links a
+stock template, `crucible-test-tinycore-topomojo`. The template boots the TinyCore ISO with
+no disk and no network, so launching the workspace deploys one VM into the sandbox pool
+without needing TopoMojo's NSX settings. Use the workspace id that `status` prints for a
+Moodle `mod_topomojo` activity. Setup copies the ISO into TopoMojo's public ISO folder,
+`<SDDC_DS_DIR>/topomojo/00000000-0000-0000-0000-000000000000`, and `clean` leaves that
+copy. `clean` deletes the workspace, with its gamespace VMs, and then the template, but only
+the ones this machine's setup created and only while they keep their names.
 
 The seed VM names are fixed, so every machine pointed at the same SDDC shares one sandbox.
 Only the machine whose setup created a VM can remove it; setup elsewhere uses it and warns.

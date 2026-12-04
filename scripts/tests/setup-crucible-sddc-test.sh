@@ -51,7 +51,7 @@ run() {
       source "$SCRIPT"
       ENV_NAME=t; PROFILE_DIR="$PROFILE"; STATE_FILE="$WORK/state.json"; VIEW_NAME=v; CACHE_DIR="$WORK/cache"
       ASSUME_YES=${YES:-1}   # the clean tests answer yes; the prompt tests set YES=0
-      get_token() { :; }; api_write() { printf 'api %s %s\n' "$1" "$2" >> "$FAKE/log"; API_CODE=204; API_BODY='{}'; }
+      get_token() { :; }; get_topo_token() { :; }; TOPO_WORKSPACE_NAME=w; api_write() { printf 'api %s %s\n' "$1" "$2" >> "$FAKE/log"; API_CODE=204; API_BODY='{}'; }
       load_vcenter
       eval "$1" ) 2>&1
 }
@@ -284,6 +284,69 @@ pass "vc_write refuses when its govc arguments aren't the object it checked, and
 out=$(SDDC_DS_DIR=other-dir run 'check_sandbox_overrides; echo "fails=$FAILS"'); [[ "$out" == *"SDDC_DS_DIR is overridden"* && "$out" == *"fails=0"* ]] || fail "no warning for an overridden SDDC_DS_DIR: $out"
 out=$(POOL=SDDC-Datacenter/Cluster-1/CMU-Testing run 'check_sandbox_overrides'); [[ -z "$out" ]] || fail "warned with the defaults: $out"
 pass "preflight warns when the sandbox location is overridden"
+
+# ---------------------------------------------------------------- TopoMojo workspace
+# fake TopoMojo: GETs answer from $FAKE/topo-<path with / as _>, writes are logged and answer with an id
+TOPO_FAKE='api() { local f="$FAKE/topo-$(sed "s#^$TOPO_API/##; s#[/?=]#_#g" <<< "$2")"; printf "api %s %s\n" "$1" "${2#$TOPO_API}" >> "$FAKE/log"
+           if [[ -f "$f" ]]; then API_CODE=200; API_BODY=$(cat "$f"); else API_CODE=404; API_BODY=""; fi; }
+           api_write() { printf "api %s %s %s\n" "$1" "${2#$TOPO_API}" "${3:-}" >> "$FAKE/log"; API_CODE=${FAKE_WRITE_CODE:-200}; API_BODY="{\"id\":\"new-$(basename "$2")\"}"; }'
+topo_get() { printf '%s\n' "$2" > "$FAKE/topo-$1"; }   # topo_get <path with _> <json>
+reset_topo() { reset_fake; rm -f "$FAKE"/topo-*; }
+
+reset_topo; state '{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[],"files":[]}'
+topo_get "api_templates_Term_crucible-test-tinycore-topomojo" '[{"id":"other","name":"crucible-test-tinycore-topomojo-123","isLinked":true}]'
+topo_get "api_workspaces_Term_w" '[]'
+topo_get "api_workspace_new-workspace_templates" '[]'
+run "$TOPO_FAKE; register_topomojo" > "$WORK/out" || fail "register_topomojo failed: $(cat "$WORK/out")"
+grep -q '^api POST /api/template-detail .*"networks":""' "$FAKE/log" || fail "the template was not created without a network: $(cat "$FAKE/log")"
+grep -q 'Iso\\":\\"\[ds\] 00000000-0000-0000-0000-000000000000/TinyCore-15.0.iso' "$FAKE/log" || fail "the template does not boot the public TinyCore ISO: $(cat "$FAKE/log")"
+grep -q '^api POST /api/workspace ' "$FAKE/log" || fail "the workspace was not created"
+grep -q '^api POST /api/template {"templateId":"new-template-detail","workspaceId":"new-workspace"}' "$FAKE/log" || fail "the template was not linked into the new workspace: $(cat "$FAKE/log")"
+jq -e '.topomojo == {"templateId":"new-template-detail","workspaceId":"new-workspace"}' "$WORK/state.json" > /dev/null || fail "the new TopoMojo ids were not recorded: $(cat "$WORK/state.json")"
+pass "setup creates a network-less TinyCore template and a workspace that links it, and records both"
+
+reset_topo; state '{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[],"files":[]}'
+topo_get "api_templates_Term_crucible-test-tinycore-topomojo" '[{"id":"t1","name":"crucible-test-tinycore-topomojo","isLinked":false}]'
+topo_get "api_workspaces_Term_w" '[{"id":"w1","name":"w"}]'
+topo_get "api_workspace_w1_templates" '[{"id":"l1","parentId":"t1"}]'
+run "$TOPO_FAKE; register_topomojo" > "$WORK/out" || fail "register_topomojo failed on existing objects: $(cat "$WORK/out")"
+! grep -qE '^api POST' "$FAKE/log" || fail "created or linked something that already existed: $(cat "$FAKE/log")"
+jq -e 'has("topomojo") | not' "$WORK/state.json" > /dev/null || fail "recorded TopoMojo objects this run didn't create"
+grep -q "this state didn't create it" "$WORK/out" || fail "no warning for TopoMojo objects the state didn't create"
+pass "setup reuses an existing template, workspace and link, and doesn't record them"
+
+T='{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[],"files":[],"topomojo":{"templateId":"t1","workspaceId":"w1"}}'
+reset_topo; state "$T"; topo_get api_workspace_w1 '{"id":"w1","name":"w"}'; topo_get api_template_t1 '{"id":"t1","name":"crucible-test-tinycore-topomojo"}'
+run "$TOPO_FAKE; cmd_clean" > "$WORK/out" || fail "clean failed: $(cat "$WORK/out")"
+[[ "$(grep -E '^api DELETE' "$FAKE/log" | tr '\n' ' ')" == "api DELETE /api/workspace/w1  api DELETE /api/template/t1  " ]] || fail "clean did not delete the workspace, then the template: $(cat "$FAKE/log")"
+[[ ! -f "$WORK/state.json" ]] || fail "state kept after a clean TopoMojo run"
+pass "clean deletes the recorded workspace before the recorded template"
+
+reset_topo; state "$T"; topo_get api_workspace_w1 '{"id":"w1","name":"someone else"}'; topo_get api_template_t1 '{"id":"t1","name":"crucible-test-tinycore-topomojo"}'
+run "$TOPO_FAKE; cmd_clean" > "$WORK/out" || fail "clean failed on a renamed workspace: $(cat "$WORK/out")"
+! grep -q '^api DELETE /api/workspace/w1' "$FAKE/log" || fail "deleted a workspace that no longer has its name"
+grep -q "not deleting TopoMojo workspace w1" "$WORK/out" || fail "no warning for a renamed workspace"
+pass "clean leaves a recorded TopoMojo object alone, and forgets it, when its name changed"
+
+reset_topo; state "$T"; topo_get api_workspace_w1 '{"id":"w1","name":"w"}'; topo_get api_template_t1 '{"id":"t1","name":"crucible-test-tinycore-topomojo"}'
+if FAKE_WRITE_CODE=500 run "$TOPO_FAKE; cmd_clean" > "$WORK/out"; then fail "clean succeeded although TopoMojo refused the deletes"; fi
+jq -e '.topomojo == {"templateId":"t1","workspaceId":"w1"}' "$WORK/state.json" > /dev/null || fail "dropped TopoMojo ids it could not delete: $(cat "$WORK/state.json")"
+reset_topo; state "$T"
+run "$TOPO_FAKE; cmd_clean" > "$WORK/out" || fail "clean failed when the TopoMojo objects were already gone: $(cat "$WORK/out")"
+! grep -q '^api DELETE' "$FAKE/log" || fail "sent a delete for objects that are already gone"
+pass "clean keeps TopoMojo ids it could not delete, and passes over ones already gone"
+
+reset_topo; state "$T"; vm crucible-test-a u1 home1
+out=$(YES=0 run "$TOPO_FAKE; is_tty() { true; }; cmd_clean" <<< "no") || true
+[[ "$out" == *"workspace w (w1)"* && "$out" == *"template crucible-test-tinycore-topomojo (t1)"* ]] || fail "clean did not list the TopoMojo objects: $out"
+! grep -q '^api DELETE' "$FAKE/log" || fail "deleted TopoMojo objects after the answer no"
+pass "clean lists the TopoMojo workspace and template before asking"
+
+reset_topo; mkdir -p "$WORK/cache"; echo iso > "$WORK/cache/TinyCore-15.0.iso"
+run 'state_init; check_state_target setup; verify_pinned_sha256() { :; }; fetch() { :; }; build_sandbox' > /dev/null || true
+grep -q '^datastore.upload -ds ds .*/TinyCore-15.0.iso crucible-dev/topomojo/00000000-0000-0000-0000-000000000000/TinyCore-15.0.iso$' "$FAKE/log" || fail "the ISO was not copied into TopoMojo's public ISO folder: $(cat "$FAKE/log")"
+jq -e '.files | all(startswith("crucible-dev/caster/"))' "$WORK/state.json" > /dev/null || fail "recorded TopoMojo's ISO copy for deletion"
+pass "setup copies the ISO into TopoMojo's public ISO folder and doesn't record it for deletion"
 
 # ---------------------------------------------------------------- dry run
 reset_fake; vm crucible-test-a u1 home1

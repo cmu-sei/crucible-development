@@ -21,9 +21,11 @@
 #
 # Commands:
 #   preflight  Check profiles, TopoMojo safety settings, vCenter, console proxy, govc and local services
-#   setup      preflight, then build the sandbox (folders, images, VMs), then register it in Player
+#   setup      preflight, then build the sandbox (folders, images, VMs), register it in Player, and add a TopoMojo
+#              workspace that deploys into it
 #   status     Show sandbox objects, Player registration, and whether each console gets past the RFB handshake
-#   clean      Delete only what setup created (sandbox VMs/files, local Player rows); lists them and asks first
+#   clean      Delete only what setup created (sandbox VMs/files, local Player rows, the TopoMojo workspace and
+#              template); lists them and asks first
 #   reset      clean, then setup
 #
 # Env: the name of a profile directory under Crucible.AppHost/resources/api/config/local/
@@ -31,6 +33,10 @@
 # Seed content (public images, checksums verified; TinyCore's is pinned here):
 #   crucible-test-tinycore   TinyCore ISO (24 MB) on a small VM: fast console/deploy tests
 #   crucible-test-ubuntu     Ubuntu 24.04 cloud image OVA, marked as a template: OVA import/clone tests
+#   TopoMojo                 a stock template crucible-test-tinycore-topomojo (the TinyCore ISO, no disk, no NIC) linked
+#                            into the workspace "crucible-test SDDC lab (<env>)". Launching that workspace, from TopoMojo
+#                            or a Moodle mod_topomojo activity, deploys a VM into the sandbox pool. The template has no
+#                            network because TopoMojo builds NSX segments for networks, which needs the Pod__Sddc__* keys.
 # Networks: nothing is created. TopoMojo makes its own per-workspace NSX segments at runtime through its Pod__Uplink and
 # Pod__Vlan__Reservations settings; never create NSX objects by hand.
 #
@@ -68,6 +74,7 @@ SDDC_DS_DIR="${SDDC_DS_DIR:-$DEFAULT_SDDC_DS_DIR}"
 SDDC_VM_NETWORK="${SDDC_VM_NETWORK:-none}"   # seed VMs attach here; govc needs a network name, and "none" is an unconnected standard network
 SDDC_CASTER_DIR="$SDDC_DS_DIR/caster"   # seed ISOs and Caster runs; the only datastore path clean/reset may delete from
 SDDC_TOPO_DIR="$SDDC_DS_DIR/topomojo"   # TopoMojo VmStore/DiskStore/IsoStore; TopoMojo manages these itself, so this script never deletes here
+TOPO_PUBLIC_ISO="00000000-0000-0000-0000-000000000000"   # the IsoStore sub-folder TopoMojo offers to every workspace
 SDDC_VM_FOLDER="${SDDC_VM_FOLDER:-$DEFAULT_SDDC_VM_FOLDER}"
 CACHE_DIR="${SDDC_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/crucible-sddc}"
 
@@ -79,11 +86,13 @@ TINYCORE_URL="http://tinycorelinux.net/15.x/x86/release/$TINYCORE_ISO"
 TINYCORE_SHA256="c1d8dbf7e93de0a9de256e9d3e77e7c1a4c8c07507bf60445904ad51cc12ca2a"
 NAME_TINYCORE="crucible-test-tinycore"
 NAME_UBUNTU="crucible-test-ubuntu"
+NAME_TOPO_TEMPLATE="crucible-test-tinycore-topomojo"
 
 DRY_RUN=0
 ASSUME_YES=0
 FAILS=0
 TOKEN=""
+TOPO_TOKEN=""
 
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | grep '^#' | grep -v '^# =====' | sed 's/^# \{0,1\}//'; }
 
@@ -129,6 +138,7 @@ parse_args() {
     [[ -d "$PROFILE_DIR" ]] || die "no profile directory for env '$ENV_NAME' (expected ${PROFILE_DIR#$REPO_ROOT/})"
     STATE_FILE="$SCRIPT_DIR/sddc/.state-$ENV_NAME.json"
     VIEW_NAME="SDDC Console Test ($ENV_NAME)"
+    TOPO_WORKSPACE_NAME="crucible-test SDDC lab ($ENV_NAME)"
 }
 
 need_tools() {
@@ -245,6 +255,16 @@ get_token() {
     [[ -n "$TOKEN" ]] || die "could not get a Keycloak token for '$KEYCLOAK_USER' (is Keycloak up at $KEYCLOAK_URL?)"
 }
 
+# TopoMojo accepts only tokens for its own audience, so it gets one from its own public client.
+get_topo_token() {
+    [[ -n "$TOPO_TOKEN" ]] && return 0
+    TOPO_TOKEN=$(curl -sk -m 20 -d grant_type=password -d client_id=topomojo.api \
+        -d "username=$KEYCLOAK_USER" --data-urlencode "password=$KEYCLOAK_PASSWORD" \
+        -d "scope=openid topomojo" "$KEYCLOAK_URL/realms/crucible/protocol/openid-connect/token" \
+        | jq -r '.access_token // empty') || true
+    [[ -n "$TOPO_TOKEN" ]] || die "could not get a TopoMojo token for '$KEYCLOAK_USER' (is Keycloak up at $KEYCLOAK_URL?)"
+}
+
 api() { # api <method> <url> [json body]; sets API_CODE and API_BODY
     local method="$1" url="$2" body="${3:-}" out
     local args=(-sk -m 40 -X "$method" -H "Authorization: Bearer $TOKEN" -w $'\n%{http_code}')
@@ -262,6 +282,11 @@ api_write() {
     fi
     api "$@"
 }
+
+# the same calls with the TopoMojo token; api reads TOKEN, and a local one shadows the Player token for this call only
+topo_api() { local TOKEN="$TOPO_TOKEN"; api "$@"; }
+topo_write() { local TOKEN="$TOPO_TOKEN"; api_write "$@"; }
+uri() { jq -rn --arg s "$1" '$s | @uri'; }
 
 # ------------------------------------------------------------
 # state: what setup created, so clean removes only that
@@ -533,6 +558,7 @@ build_sandbox() {
     vc_write "$SDDC_CASTER_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_CASTER_DIR"
     vc_write "$SDDC_CASTER_DIR/iso" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_CASTER_DIR/iso"
     vc_write "$SDDC_TOPO_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_TOPO_DIR"
+    vc_write "$SDDC_TOPO_DIR/$TOPO_PUBLIC_ISO" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_TOPO_DIR/$TOPO_PUBLIC_ISO"
     vc_read folder.info "$SDDC_VM_FOLDER" >/dev/null || vc_write "$SDDC_VM_FOLDER" folder.create "$SDDC_VM_FOLDER"
     ok "folders ready"
 
@@ -544,6 +570,12 @@ build_sandbox() {
     if ! ds_file_exists "$ds_iso"; then
         vc_write "$ds_iso" datastore.upload -ds "$DS_NAME" "$iso" "$ds_iso"
         state_update --arg p "$ds_iso" '.files += [$p] | .files |= unique'
+    fi
+    # TopoMojo boots ISOs only from its own IsoStore. This copy is left in place by clean, which never deletes under
+    # the topomojo folder; a later setup finds it there and reuses it.
+    local topo_iso="$SDDC_TOPO_DIR/$TOPO_PUBLIC_ISO/$TINYCORE_ISO"
+    if ! ds_file_exists "$topo_iso"; then
+        vc_write "$topo_iso" datastore.upload -ds "$DS_NAME" "$iso" "$topo_iso"
     fi
     if ! vm_exists "$NAME_TINYCORE"; then
         vc_write "$NAME_TINYCORE" vm.create -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" \
@@ -646,6 +678,99 @@ register_player() {
 }
 
 # ------------------------------------------------------------
+# TopoMojo workspace (stock template linked into a workspace)
+# ------------------------------------------------------------
+# Like the VMs, each object is found by name, and recorded only when this run created it: clean removes only those.
+ensure_topo_template() {
+    local id detail
+    topo_api GET "$TOPO_API/api/templates?Term=$(uri "$NAME_TOPO_TEMPLATE")"
+    [[ "$API_CODE" == 200 ]] || die "TopoMojo GET /api/templates returned HTTP $API_CODE"
+    id=$(jq -r --arg n "$NAME_TOPO_TEMPLATE" '[.[] | select(.name == $n and (.isLinked | not))][0].id // empty' <<< "$API_BODY")
+    if [[ -n "$id" ]]; then
+        [[ "$(state_get '.topomojo.templateId // empty')" == "$id" ]] || warn "template $NAME_TOPO_TEMPLATE ($id) exists but this state didn't create it; using it, and clean leaves it"
+        ok "template $NAME_TOPO_TEMPLATE exists ($id)"
+    else
+        # [ds] is TopoMojo's shorthand for its IsoStore. No Eth and no Networks: a network would need NSX segments.
+        detail=$(jq -nc --arg n "$NAME_TOPO_TEMPLATE" --arg iso "[ds] $TOPO_PUBLIC_ISO/$TINYCORE_ISO" \
+            '{Name:$n,Cpu:"1x1",Ram:1,Guest:"otherLinux64",Iso:$iso,Eth:[],Disks:[],AutoStart:true}')
+        topo_write POST "$TOPO_API/api/template-detail" "$(jq -nc --arg n "$NAME_TOPO_TEMPLATE" --arg d "$detail" \
+            '{name:$n,description:"TinyCore ISO, no disk or network. Created by setup-crucible-sddc.sh",networks:"",detail:$d}')"
+        [[ "$API_CODE" =~ ^2 ]] || die "could not create the TopoMojo template (HTTP $API_CODE): ${API_BODY:0:200}"
+        id=$(jq -r '.id // empty' <<< "$API_BODY"); [[ -n "$id" || $DRY_RUN -eq 1 ]] || die "template created but no id returned"
+        state_update --arg t "$id" '.topomojo.templateId = $t'
+        ok "created template $NAME_TOPO_TEMPLATE (${id:-dry-run})"
+    fi
+    TOPO_TEMPLATE_ID="${id:-dry-run}"
+}
+
+ensure_topo_workspace() {
+    local id
+    topo_api GET "$TOPO_API/api/workspaces?Term=$(uri "$TOPO_WORKSPACE_NAME")"
+    [[ "$API_CODE" == 200 ]] || die "TopoMojo GET /api/workspaces returned HTTP $API_CODE"
+    id=$(jq -r --arg n "$TOPO_WORKSPACE_NAME" '[.[] | select(.name == $n)][0].id // empty' <<< "$API_BODY")
+    if [[ -n "$id" ]]; then
+        [[ "$(state_get '.topomojo.workspaceId // empty')" == "$id" ]] || warn "workspace '$TOPO_WORKSPACE_NAME' ($id) exists but this state didn't create it; using it, and clean leaves it"
+        ok "workspace '$TOPO_WORKSPACE_NAME' exists ($id)"
+    else
+        topo_write POST "$TOPO_API/api/workspace" "$(jq -nc --arg n "$TOPO_WORKSPACE_NAME" \
+            '{name:$n,description:"Deploys a TinyCore VM into the SDDC sandbox pool. Created by setup-crucible-sddc.sh",author:"setup-crucible-sddc.sh"}')"
+        [[ "$API_CODE" =~ ^2 ]] || die "could not create the TopoMojo workspace (HTTP $API_CODE): ${API_BODY:0:200}"
+        id=$(jq -r '.id // empty' <<< "$API_BODY"); [[ -n "$id" || $DRY_RUN -eq 1 ]] || die "workspace created but no id returned"
+        state_update --arg w "$id" '.topomojo.workspaceId = $w'
+        ok "created workspace '$TOPO_WORKSPACE_NAME' (${id:-dry-run})"
+    fi
+    TOPO_WORKSPACE_ID="${id:-dry-run}"
+}
+
+register_topomojo() {
+    printf '\nTopoMojo\n'
+    get_topo_token
+    ensure_topo_template
+    ensure_topo_workspace
+    if [[ "$TOPO_WORKSPACE_ID" != dry-run ]]; then
+        topo_api GET "$TOPO_API/api/workspace/$TOPO_WORKSPACE_ID/templates"
+        [[ "$API_CODE" == 200 ]] || die "TopoMojo GET workspace templates returned HTTP $API_CODE"
+        if jq -e --arg p "$TOPO_TEMPLATE_ID" 'any(.[]; .parentId == $p)' <<< "$API_BODY" >/dev/null; then
+            ok "the workspace already links $NAME_TOPO_TEMPLATE"; return 0
+        fi
+    fi
+    topo_write POST "$TOPO_API/api/template" "$(jq -nc --arg t "$TOPO_TEMPLATE_ID" --arg w "$TOPO_WORKSPACE_ID" '{templateId:$t,workspaceId:$w}')"
+    [[ "$API_CODE" =~ ^2 ]] || { bad "could not link $NAME_TOPO_TEMPLATE into the workspace (HTTP $API_CODE): ${API_BODY:0:160}"; return 0; }
+    ok "linked $NAME_TOPO_TEMPLATE into the workspace"
+}
+
+# clean_topo <kind> <id> <name> <get path> <delete path>: delete one recorded TopoMojo object if it still has its name
+clean_topo() {
+    local kind="$1" id="$2" name="$3" now
+    topo_api GET "$TOPO_API$4"
+    if [[ "$API_CODE" == 404 ]]; then ok "TopoMojo $kind $name is already gone"; return 0; fi
+    [[ "$API_CODE" == 200 ]] || { bad "could not read TopoMojo $kind $id (HTTP $API_CODE)"; return 1; }
+    now=$(jq -r '.name // empty' <<< "$API_BODY")
+    if [[ "$now" != "$name" ]]; then
+        warn "not deleting TopoMojo $kind $id: it is named '$now', not '$name'. Dropped it from the state"; return 0
+    fi
+    topo_write DELETE "$TOPO_API$5"
+    [[ "$API_CODE" =~ ^2 || "$API_CODE" == 404 ]] || { bad "could not delete TopoMojo $kind $name (HTTP $API_CODE): ${API_BODY:0:160}"; return 1; }
+    ok "deleted TopoMojo $kind $name"
+}
+
+# The workspace goes first: TopoMojo refuses to delete a template that a workspace still links, and deleting the
+# workspace also removes its gamespace VMs and its linked copy of the template.
+clean_topomojo() {
+    local wid tid
+    wid=$(state_get '.topomojo.workspaceId // empty'); tid=$(state_get '.topomojo.templateId // empty')
+    [[ -n "$wid$tid" ]] || return 0
+    get_topo_token
+    if [[ -n "$wid" ]] && clean_topo workspace "$wid" "$TOPO_WORKSPACE_NAME" "/api/workspace/$wid" "/api/workspace/$wid"; then
+        state_update 'del(.topomojo.workspaceId)'
+    fi
+    if [[ -n "$tid" ]] && clean_topo template "$tid" "$NAME_TOPO_TEMPLATE" "/api/template/$tid" "/api/template/$tid"; then
+        state_update 'del(.topomojo.templateId)'
+    fi
+    return 0
+}
+
+# ------------------------------------------------------------
 # console handshake check (RFB over the webmks ticket; handshake only, no input)
 # ------------------------------------------------------------
 handshake() { # handshake <uuid>
@@ -681,6 +806,7 @@ cmd_setup() {
     [[ ! -f "$STATE_FILE" ]] || check_state_target setup
     build_sandbox
     register_player
+    register_topomojo
     [[ $FAILS -eq 0 ]] || { printf '\n%d step(s) failed.\n' "$FAILS"; return 1; }
     printf '\nTopoMojo profile values for the sandbox (%s/topomojo.conf):\n' "$ENV_NAME"
     printf '  Pod__PoolPath=%s\n  Pod__VmStore=[%s] %s\n  Pod__DiskStore=[%s] %s\n  Pod__IsoStore=[%s] %s\n  Core__Tenant=mojotst\n' \
@@ -695,6 +821,8 @@ cmd_status() {
     local view; view=$(state_get '.viewId')
     [[ -n "$view" ]] || die "no state for $ENV_NAME; run setup first"
     printf 'View "%s": %s/views/%s\n' "$VIEW_NAME" "$VM_UI" "$view"
+    local ws; ws=$(state_get '.topomojo.workspaceId // empty')
+    [[ -z "$ws" ]] || printf 'TopoMojo workspace "%s": %s (use this id as a mod_topomojo activity'"'"'s workspace)\n' "$TOPO_WORKSPACE_NAME" "$ws"
     local name reg
     while IFS='|' read -r name reg; do
         [[ -n "$name" ]] || continue
@@ -708,15 +836,18 @@ is_tty() { [[ -t 0 ]]; }   # a function, so the tests can stand in for a termina
 
 # List what clean will remove and ask for a typed yes. --dry-run never asks; --yes skips it; no terminal means no.
 confirm_clean() {
-    local vms files rows
+    local vms files rows topo
     vms=$(state_get '.vms[] | select((.uuid // "") != "") | "  VM            \(.name) (UUID \(.uuid))"')
     files=$(state_get --arg d "$DS_NAME" '.files[]? | "  datastore     [\($d)] \(.)"')
     rows=$(state_get '.vms[] | select((.registered // "") != "") | "  Player row    \(.name) (\(.registered))"')
-    [[ -n "$vms$files$rows" ]] || return 0
+    topo=$(state_get --arg w "$TOPO_WORKSPACE_NAME" --arg t "$NAME_TOPO_TEMPLATE" \
+        '(.topomojo.workspaceId // empty | "  TopoMojo      workspace \($w) (\(.)) and its gamespace VMs"), (.topomojo.templateId // empty | "  TopoMojo      template \($t) (\(.))")')
+    [[ -n "$vms$files$rows$topo" ]] || return 0
     printf 'clean will remove these (a VM only if its UUID and disks still check out):\n'
     [[ -z "$vms" ]] || printf '%s\n' "$vms"
     [[ -z "$files" ]] || printf '%s\n' "$files"
     [[ -z "$rows" ]] || printf '%s\n' "$rows"
+    [[ -z "$topo" ]] || printf '%s\n' "$topo"
     [[ $DRY_RUN -eq 1 || $ASSUME_YES -eq 1 ]] && return 0
     is_tty || die "clean needs a typed yes; there is no terminal, so pass --yes to run it from a script. Nothing was removed"
     local answer=""
@@ -738,6 +869,7 @@ cmd_clean() {
         vc_read about >/dev/null || die "could not log in to $VC_HOST; nothing was removed"
     fi
     confirm_clean || return 1
+    clean_topomojo
     # Each object leaves the state once it is handled, so a rerun after a failure retries only what is left.
     # Rows are '|' separated: read would merge runs of spaces and shift an empty uuid into the next field.
     local name uuid reg now path
@@ -779,7 +911,7 @@ cmd_clean() {
         fi
         state_update --arg p "$path" '.files |= map(select(. != $p))'
     done < <(state_get '.files[]?')
-    echo "Left in place: the Player view '$VIEW_NAME', the sandbox folders, and the image cache in $CACHE_DIR."
+    echo "Left in place: the Player view '$VIEW_NAME', the sandbox folders, TopoMojo's copy of the ISO, and the image cache in $CACHE_DIR."
     if [[ $FAILS -gt 0 ]]; then printf '%d step(s) failed; what is left stays in %s, so clean can be rerun.\n' "$FAILS" "${STATE_FILE#$REPO_ROOT/}"; return 1; fi
     [[ $DRY_RUN -eq 1 ]] || rm -f "$STATE_FILE"
 }
