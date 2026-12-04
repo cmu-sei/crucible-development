@@ -256,14 +256,15 @@ get_token() {
 }
 
 # TopoMojo accepts only tokens for its own audience, so it gets one from its own public client.
-get_topo_token() {
+try_topo_token() {
     [[ -n "$TOPO_TOKEN" ]] && return 0
     TOPO_TOKEN=$(curl -sk -m 20 -d grant_type=password -d client_id=topomojo.api \
         -d "username=$KEYCLOAK_USER" --data-urlencode "password=$KEYCLOAK_PASSWORD" \
         -d "scope=openid topomojo" "$KEYCLOAK_URL/realms/crucible/protocol/openid-connect/token" \
         | jq -r '.access_token // empty') || true
-    [[ -n "$TOPO_TOKEN" ]] || die "could not get a TopoMojo token for '$KEYCLOAK_USER' (is Keycloak up at $KEYCLOAK_URL?)"
+    [[ -n "$TOPO_TOKEN" ]]
 }
+get_topo_token() { try_topo_token || die "could not get a TopoMojo token for '$KEYCLOAK_USER' (is Keycloak up at $KEYCLOAK_URL?)"; }
 
 api() { # api <method> <url> [json body]; sets API_CODE and API_BODY
     local method="$1" url="$2" body="${3:-}" out
@@ -276,7 +277,7 @@ api() { # api <method> <url> [json body]; sets API_CODE and API_BODY
 
 api_write() {
     if [[ $DRY_RUN -eq 1 ]]; then
-        printf '  dry   %s %s\n' "$1" "${2#http://localhost}"
+        printf '  dry   %s %s\n' "$1" "${2#http://}"
         API_CODE=200; API_BODY='{}'
         return 0
     fi
@@ -287,6 +288,8 @@ api_write() {
 topo_api() { local TOKEN="$TOPO_TOKEN"; api "$@"; }
 topo_write() { local TOKEN="$TOPO_TOKEN"; api_write "$@"; }
 uri() { jq -rn --arg s "$1" '$s | @uri'; }
+# TopoMojo answers a missing id with HTTP 400 and an "id: ResourceNotFound" validation error, not 404
+topo_missing() { [[ "$API_CODE" == 404 ]] || { [[ "$API_CODE" == 400 ]] && jq -e 'any(.errors.id[]?; . == "ResourceNotFound")' <<< "$API_BODY" >/dev/null 2>&1; }; }
 
 # ------------------------------------------------------------
 # state: what setup created, so clean removes only that
@@ -371,6 +374,10 @@ check_topomojo_profile() {
     else bad "TopoMojo Core__Tenant is '${tenant:-unset}'. It must be lowercase letters g-z only, or Clean() can delete production port groups/segments"; fi
     [[ "$(conf_get "$f" Pod__PoolPath)" == "$SDDC_POOL" ]] && ok "TopoMojo pool is the sandbox pool" \
         || bad "TopoMojo Pod__PoolPath is '$(conf_get "$f" Pod__PoolPath)', not the sandbox pool '$SDDC_POOL'"
+    store=$(conf_get "$f" Pod__IsoStore)
+    # setup copies the TopoMojo ISO into <SDDC_TOPO_DIR>/<public folder>, so a deeper IsoStore would not find it
+    [[ "$store" == "[$DS_NAME] $SDDC_TOPO_DIR" || "$store" == "[$DS_NAME] $SDDC_TOPO_DIR/" ]] \
+        || bad "Pod__IsoStore is '$store'; it must be exactly '[$DS_NAME] $SDDC_TOPO_DIR', where setup puts TopoMojo's ISO"
     for k in Pod__VmStore Pod__DiskStore Pod__IsoStore; do
         store=$(conf_get "$f" "$k"); rel=${store#"[$DS_NAME] "}
         [[ "$store" == "[$DS_NAME] "* ]] && ! has_traversal "$rel" && [[ "$rel" == "$SDDC_TOPO_DIR" || "$rel" == "$SDDC_TOPO_DIR/"* ]] \
@@ -681,17 +688,21 @@ register_player() {
 # TopoMojo workspace (stock template linked into a workspace)
 # ------------------------------------------------------------
 # Like the VMs, each object is found by name, and recorded only when this run created it: clean removes only those.
+# .topomojo.workspaceRef is the workspace in use whoever made it, for status; it never allows a delete.
+TOPO_ISO="[ds] $TOPO_PUBLIC_ISO/$TINYCORE_ISO"   # [ds] is TopoMojo's shorthand for its IsoStore
 ensure_topo_template() {
     local id detail
     topo_api GET "$TOPO_API/api/templates?Term=$(uri "$NAME_TOPO_TEMPLATE")"
     [[ "$API_CODE" == 200 ]] || die "TopoMojo GET /api/templates returned HTTP $API_CODE"
-    id=$(jq -r --arg n "$NAME_TOPO_TEMPLATE" '[.[] | select(.name == $n and (.isLinked | not))][0].id // empty' <<< "$API_BODY")
+    # a stock template has no workspace; an unlinked clone of one keeps the name but lives in a workspace
+    id=$(jq -r --arg n "$NAME_TOPO_TEMPLATE" '[.[] | select(.name == $n and (.isLinked | not) and ((.workspaceId // "") == ""))][0].id // empty' <<< "$API_BODY")
     if [[ -n "$id" ]]; then
         [[ "$(state_get '.topomojo.templateId // empty')" == "$id" ]] || warn "template $NAME_TOPO_TEMPLATE ($id) exists but this state didn't create it; using it, and clean leaves it"
         ok "template $NAME_TOPO_TEMPLATE exists ($id)"
     else
-        # [ds] is TopoMojo's shorthand for its IsoStore. No Eth and no Networks: a network would need NSX segments.
-        detail=$(jq -nc --arg n "$NAME_TOPO_TEMPLATE" --arg iso "[ds] $TOPO_PUBLIC_ISO/$TINYCORE_ISO" \
+        # No Eth and no Networks: a network would need NSX segments. The Iso here is only a default; TopoMojo deploys
+        # the linked copy's own Iso, which register_topomojo sets.
+        detail=$(jq -nc --arg n "$NAME_TOPO_TEMPLATE" --arg iso "$TOPO_ISO" \
             '{Name:$n,Cpu:"1x1",Ram:1,Guest:"otherLinux64",Iso:$iso,Eth:[],Disks:[],AutoStart:true}')
         topo_write POST "$TOPO_API/api/template-detail" "$(jq -nc --arg n "$NAME_TOPO_TEMPLATE" --arg d "$detail" \
             '{name:$n,description:"TinyCore ISO, no disk or network. Created by setup-crucible-sddc.sh",networks:"",detail:$d}')"
@@ -704,9 +715,11 @@ ensure_topo_template() {
 }
 
 ensure_topo_workspace() {
-    local id
+    local id n
     topo_api GET "$TOPO_API/api/workspaces?Term=$(uri "$TOPO_WORKSPACE_NAME")"
     [[ "$API_CODE" == 200 ]] || die "TopoMojo GET /api/workspaces returned HTTP $API_CODE"
+    n=$(jq --arg n "$TOPO_WORKSPACE_NAME" '[.[] | select(.name == $n)] | length' <<< "$API_BODY")
+    [[ "$n" -le 1 ]] || die "$n TopoMojo workspaces are named '$TOPO_WORKSPACE_NAME'; delete or rename the extra ones, then rerun"
     id=$(jq -r --arg n "$TOPO_WORKSPACE_NAME" '[.[] | select(.name == $n)][0].id // empty' <<< "$API_BODY")
     if [[ -n "$id" ]]; then
         [[ "$(state_get '.topomojo.workspaceId // empty')" == "$id" ]] || warn "workspace '$TOPO_WORKSPACE_NAME' ($id) exists but this state didn't create it; using it, and clean leaves it"
@@ -720,51 +733,71 @@ ensure_topo_workspace() {
         ok "created workspace '$TOPO_WORKSPACE_NAME' (${id:-dry-run})"
     fi
     TOPO_WORKSPACE_ID="${id:-dry-run}"
+    state_update --arg w "$id" '.topomojo.workspaceRef = $w'
 }
 
+# Link the template into the workspace, then give the linked copy the ISO. TopoMojo deploys a linked template with
+# its own Iso column, which a link copies from the stock template's, and a stock template made through
+# /api/template-detail has none; without this the VM boots an empty CD.
 register_topomojo() {
     printf '\nTopoMojo\n'
     get_topo_token
     ensure_topo_template
     ensure_topo_workspace
+    local lid=""
     if [[ "$TOPO_WORKSPACE_ID" != dry-run ]]; then
-        topo_api GET "$TOPO_API/api/workspace/$TOPO_WORKSPACE_ID/templates"
-        [[ "$API_CODE" == 200 ]] || die "TopoMojo GET workspace templates returned HTTP $API_CODE"
-        if jq -e --arg p "$TOPO_TEMPLATE_ID" 'any(.[]; .parentId == $p)' <<< "$API_BODY" >/dev/null; then
-            ok "the workspace already links $NAME_TOPO_TEMPLATE"; return 0
-        fi
+        # the workspace's own templates; /api/workspace/{id}/templates is the catalog it may link from
+        topo_api GET "$TOPO_API/api/workspace/$TOPO_WORKSPACE_ID"
+        [[ "$API_CODE" == 200 ]] || die "TopoMojo GET /api/workspace returned HTTP $API_CODE"
+        lid=$(jq -r --arg p "$TOPO_TEMPLATE_ID" '[.templates[]? | select(.parentId == $p)][0].id // empty' <<< "$API_BODY")
     fi
-    topo_write POST "$TOPO_API/api/template" "$(jq -nc --arg t "$TOPO_TEMPLATE_ID" --arg w "$TOPO_WORKSPACE_ID" '{templateId:$t,workspaceId:$w}')"
-    [[ "$API_CODE" =~ ^2 ]] || { bad "could not link $NAME_TOPO_TEMPLATE into the workspace (HTTP $API_CODE): ${API_BODY:0:160}"; return 0; }
-    ok "linked $NAME_TOPO_TEMPLATE into the workspace"
+    if [[ -n "$lid" ]]; then
+        ok "the workspace already links $NAME_TOPO_TEMPLATE"
+    else
+        topo_write POST "$TOPO_API/api/template" "$(jq -nc --arg t "$TOPO_TEMPLATE_ID" --arg w "$TOPO_WORKSPACE_ID" '{templateId:$t,workspaceId:$w}')"
+        [[ "$API_CODE" =~ ^2 ]] || { bad "could not link $NAME_TOPO_TEMPLATE into the workspace (HTTP $API_CODE): ${API_BODY:0:160}"; return 0; }
+        lid=$(jq -r '.id // empty' <<< "$API_BODY")
+        ok "linked $NAME_TOPO_TEMPLATE into the workspace"
+    fi
+    [[ $DRY_RUN -eq 0 ]] || { printf '  dry   PUT %s (set the linked template'"'"'s iso)\n' "${TOPO_API#http://}/api/template"; return 0; }
+    [[ -n "$lid" ]] || { bad "the link returned no template id, so its ISO was not set"; return 0; }
+    topo_api GET "$TOPO_API/api/template/$lid"
+    [[ "$API_CODE" == 200 ]] || { bad "could not read the linked template $lid (HTTP $API_CODE)"; return 0; }
+    if [[ "$(jq -r '.iso // ""' <<< "$API_BODY")" == "$TOPO_ISO" ]]; then ok "the linked template boots $TINYCORE_ISO"; return 0; fi
+    # PUT replaces every field it takes, so send the template's current values with only iso changed
+    topo_write PUT "$TOPO_API/api/template" "$(jq -c --arg iso "$TOPO_ISO" '{id,name,description,networks,iso:$iso,isHidden,guestinfo,replicas,variant}' <<< "$API_BODY")"
+    [[ "$API_CODE" =~ ^2 ]] || { bad "could not set the linked template's ISO (HTTP $API_CODE): ${API_BODY:0:160}"; return 0; }
+    ok "the linked template boots $TINYCORE_ISO"
 }
 
-# clean_topo <kind> <id> <name> <get path> <delete path>: delete one recorded TopoMojo object if it still has its name
+# clean_topo <kind> <id> <name> <api path>: delete one recorded TopoMojo object if it still has its name
 clean_topo() {
     local kind="$1" id="$2" name="$3" now
     topo_api GET "$TOPO_API$4"
-    if [[ "$API_CODE" == 404 ]]; then ok "TopoMojo $kind $name is already gone"; return 0; fi
+    if topo_missing; then ok "TopoMojo $kind $name is already gone"; return 0; fi
     [[ "$API_CODE" == 200 ]] || { bad "could not read TopoMojo $kind $id (HTTP $API_CODE)"; return 1; }
     now=$(jq -r '.name // empty' <<< "$API_BODY")
     if [[ "$now" != "$name" ]]; then
         warn "not deleting TopoMojo $kind $id: it is named '$now', not '$name'. Dropped it from the state"; return 0
     fi
-    topo_write DELETE "$TOPO_API$5"
-    [[ "$API_CODE" =~ ^2 || "$API_CODE" == 404 ]] || { bad "could not delete TopoMojo $kind $name (HTTP $API_CODE): ${API_BODY:0:160}"; return 1; }
+    topo_write DELETE "$TOPO_API$4"
+    [[ "$API_CODE" =~ ^2 ]] || topo_missing || { bad "could not delete TopoMojo $kind $name (HTTP $API_CODE): ${API_BODY:0:160}"; return 1; }
     ok "deleted TopoMojo $kind $name"
 }
 
 # The workspace goes first: TopoMojo refuses to delete a template that a workspace still links, and deleting the
-# workspace also removes its gamespace VMs and its linked copy of the template.
+# workspace also removes its gamespace VMs and its linked copy of the template. A TopoMojo failure keeps its ids in
+# the state and lets clean go on to the VMs and files.
 clean_topomojo() {
     local wid tid
     wid=$(state_get '.topomojo.workspaceId // empty'); tid=$(state_get '.topomojo.templateId // empty')
     [[ -n "$wid$tid" ]] || return 0
-    get_topo_token
-    if [[ -n "$wid" ]] && clean_topo workspace "$wid" "$TOPO_WORKSPACE_NAME" "/api/workspace/$wid" "/api/workspace/$wid"; then
-        state_update 'del(.topomojo.workspaceId)'
+    try_topo_token || { bad "could not get a TopoMojo token; the TopoMojo workspace and template stay in the state for a rerun"; return 0; }
+    if [[ -n "$wid" ]]; then
+        clean_topo workspace "$wid" "$TOPO_WORKSPACE_NAME" "/api/workspace/$wid" || return 0   # the template would still be linked
+        state_update 'del(.topomojo.workspaceId, .topomojo.workspaceRef)'
     fi
-    if [[ -n "$tid" ]] && clean_topo template "$tid" "$NAME_TOPO_TEMPLATE" "/api/template/$tid" "/api/template/$tid"; then
+    if [[ -n "$tid" ]] && clean_topo template "$tid" "$NAME_TOPO_TEMPLATE" "/api/template/$tid"; then
         state_update 'del(.topomojo.templateId)'
     fi
     return 0
@@ -821,7 +854,7 @@ cmd_status() {
     local view; view=$(state_get '.viewId')
     [[ -n "$view" ]] || die "no state for $ENV_NAME; run setup first"
     printf 'View "%s": %s/views/%s\n' "$VIEW_NAME" "$VM_UI" "$view"
-    local ws; ws=$(state_get '.topomojo.workspaceId // empty')
+    local ws; ws=$(state_get '.topomojo.workspaceId // .topomojo.workspaceRef // empty')
     [[ -z "$ws" ]] || printf 'TopoMojo workspace "%s": %s (use this id as a mod_topomojo activity'"'"'s workspace)\n' "$TOPO_WORKSPACE_NAME" "$ws"
     local name reg
     while IFS='|' read -r name reg; do
