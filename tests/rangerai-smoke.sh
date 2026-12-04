@@ -56,7 +56,14 @@ if [[ ${2:-} == keycloak && -f /mnt/data/crucible/grayspace/grayspace-web/backen
   grayspace_token=$(curl -fsSk -X POST https://localhost:8443/realms/crucible/protocol/openid-connect/token \
     -d grant_type=password -d client_id=grayspace.ui -d username=admin -d password=admin -d scope=openid |
     jq -er '.access_token')
-  curl -fsS -H "Authorization: Bearer $grayspace_token" http://localhost:3000/api/v1/me | jq -e '.role == "admin"' >/dev/null
+  me=$(curl -fsS -H "Authorization: Bearer $grayspace_token" http://localhost:3000/api/v1/me)
+  jq -e '.user.role == "admin" and .user.source == "oidc"' <<<"$me" >/dev/null
+  # Adoption (GRAYSPACE_OIDC_ADOPT_LOCAL): the Keycloak admin takes over the account that owns dev and dev2,
+  # rather than getting a fresh, empty one.
+  owner=$(curl -fsS -H "Authorization: Bearer $grayspace_token" http://localhost:3000/api/v1/deployments |
+    jq -r '.[] | select(.id == "dev") | .owner')
+  [[ $owner == "$(jq -r '.user.username' <<<"$me")" ]] ||
+    { echo "Expected the Keycloak admin to own the dev deployment (adoption), but owner is '$owner'" >&2; exit 1; }
 else
   # Sign in with a seeded local account through the UI's API proxy.
   grayspace_token=$(curl -fsS -X POST http://localhost:3000/api/v1/auth/login -H 'Content-Type: application/json' \
