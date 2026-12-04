@@ -26,8 +26,8 @@ for route in http://localhost:4320/events/harbor-ttx http://localhost:4330/admin
   fi
 done
 
-# GraySpace runs with every RangerAI profile, simulated, with its own sign-in. Sign in through the
-# UI's API proxy and list the simulated deployments.
+# GraySpace runs with every RangerAI profile, simulated. Its sign-in follows the profile: its own local
+# accounts under RangerAI, the crucible realm under RangerAI + Keycloak.
 if [[ ! -d /mnt/data/crucible/grayspace ]]; then
   echo "GraySpace isn't cloned, so the AppHost left it out. Run scripts/clone-repos.sh and restart the AppHost." >&2
   exit 1
@@ -35,14 +35,27 @@ fi
 curl -fsS http://localhost:8010/health >/dev/null
 status=$(curl -sS --output /dev/null --write-out '%{http_code}' http://localhost:3000/api/v1/deployments)
 [[ $status == 401 ]] || { echo "GraySpace's deployments returned $status without a sign-in, expected 401" >&2; exit 1; }
-grayspace_token=$(curl -fsS -X POST http://localhost:3000/api/v1/auth/login -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"grayspace-dev"}' | jq -er '.token')
-curl -fsS -H "Authorization: Bearer $grayspace_token" http://localhost:3000/api/v1/deployments |
-  jq -e 'map(.id) | index("dev") != null' >/dev/null
 # The app switchers and the dashboard's Swagger link use the ports the apps have here.
 switcher='map({(.id): .url}) | add | .["scenario-builder"] == "http://localhost:4330" and
   .grayspace == "http://localhost:3000" and .chronicle == "http://localhost:4320"'
-curl -fsS -H "Authorization: Bearer $grayspace_token" http://localhost:3000/api/apps | jq -e "$switcher" >/dev/null
+if [[ ${2:-} == keycloak ]]; then
+  # Local accounts are off: GraySpace offers only Keycloak, and its login redirects to the realm as grayspace.ui.
+  curl -fsS http://localhost:3000/api/v1/auth/providers | jq -e '.providers == ["oidc"]' >/dev/null
+  redirect=$(curl -fsS --output /dev/null --write-out '%{redirect_url}' 'http://localhost:3000/api/v1/auth/oidc/login')
+  query="&${redirect#*\?}&"
+  if [[ $redirect != https://localhost:8443/realms/crucible/protocol/openid-connect/auth\?* ||
+        $query != *"&client_id=grayspace.ui&"* ]]; then
+    echo "Expected GraySpace to redirect to Keycloak with client grayspace.ui, got $redirect" >&2
+    exit 1
+  fi
+else
+  # Sign in with a seeded local account through the UI's API proxy and list the simulated deployments.
+  grayspace_token=$(curl -fsS -X POST http://localhost:3000/api/v1/auth/login -H 'Content-Type: application/json' \
+    -d '{"username":"admin","password":"grayspace-dev"}' | jq -er '.token')
+  curl -fsS -H "Authorization: Bearer $grayspace_token" http://localhost:3000/api/v1/deployments |
+    jq -e 'map(.id) | index("dev") != null' >/dev/null
+  curl -fsS -H "Authorization: Bearer $grayspace_token" http://localhost:3000/api/apps | jq -e "$switcher" >/dev/null
+fi
 curl -fsS --output /dev/null http://localhost:8010/control/docs
 # The targets are "unknown" until Prometheus's first scrape (every 5s).
 for attempt in {1..12}; do

@@ -1782,8 +1782,17 @@ public static partial class BuilderExtensions
             .WithEnvironment("BROWSER", "none")
             .WaitFor(api);
 
-        if (useKeycloak)
+        // Keycloak sign-in was added to GraySpace later (grayspace#18); an older checkout doesn't have it.
+        var oidcSupported = File.Exists($"{backend}/control/oidc.py");
+        if (useKeycloak && oidcSupported)
         {
+            // Keycloak serves the ASP.NET dev certificate. Python finds the system store's other
+            // CN=localhost certificate (crucible-dev) first, so GraySpace reads this one directly.
+            var caBundle = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".aspnet", "dev-certs", "trust");
+            if (!Directory.Exists(caBundle))
+                Console.WriteLine($"GraySpace: {caBundle} not found, so Keycloak sign-in will fail to verify the realm's "
+                    + "certificate. Run `dotnet dev-certs https --trust` (postcreate.sh does this in the dev container).");
             // Sign-in goes through the UI's origin (its /api proxy), so Keycloak returns there
             api.WaitFor(keycloak)
                 .WithEnvironment("GRAYSPACE_AUTH_PROVIDERS", "oidc")
@@ -1791,10 +1800,7 @@ public static partial class BuilderExtensions
                 .WithEnvironment("GRAYSPACE_OIDC_CLIENT_ID", "grayspace.ui")
                 .WithEnvironment("GRAYSPACE_OIDC_SWAGGER_CLIENT_ID", "grayspace.api")
                 .WithEnvironment("GRAYSPACE_OIDC_AUDIENCE", "grayspace")
-                // Keycloak serves the ASP.NET dev certificate. Python finds the system store's other
-                // CN=localhost certificate (crucible-dev) first, so GraySpace reads this one directly
-                .WithEnvironment("GRAYSPACE_OIDC_CA_BUNDLE", Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".aspnet", "dev-certs", "trust"))
+                .WithEnvironment("GRAYSPACE_OIDC_CA_BUNDLE", caBundle)
                 .WithEnvironment("GRAYSPACE_PUBLIC_URL", uiUrl)
                 // Earlier runs' local admin owns dev and dev2; Keycloak's admin takes the account over
                 .WithEnvironment("GRAYSPACE_OIDC_ADOPT_LOCAL", "true");
@@ -1802,6 +1808,9 @@ public static partial class BuilderExtensions
         }
         else
         {
+            if (useKeycloak)
+                Console.WriteLine("GraySpace: this checkout predates Keycloak sign-in (grayspace#18); "
+                    + "update it (git -C /mnt/data/crucible/grayspace pull) for SSO. Using local seed accounts for now.");
             api.WithEnvironment("GRAYSPACE_SEED_USERS", "admin:admin,builder:builder,user:user")
                 .WithEnvironment("GRAYSPACE_SEED_PASSWORD", "grayspace-dev");
         }
