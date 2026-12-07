@@ -170,6 +170,8 @@ set_sandbox_names() {
 # these paths, so clean could otherwise delete files there.
 check_own_folder() { # check_own_folder <variable name> <path>
     local c own=0 parts
+    # check_write_args compares -folder with SDDC_VM_FOLDER as a whole, so a .. in it would escape the folder named before it
+    has_traversal "$2" && die "$1 '$2' has . or .. components or an empty one; give a plain path"
     IFS=/ read -ra parts <<< "$2"
     for c in "${parts[@]}"; do
         if [[ "$c" == "crucible-dev-$SDDC_DEV_ID" ]]; then own=1

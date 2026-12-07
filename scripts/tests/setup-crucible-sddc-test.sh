@@ -412,9 +412,10 @@ tenants=$(run 'while read -r i; do SDDC_DEV_ID=$i SDDC_DS_DIR= SDDC_VM_FOLDER=; 
 pass "different SDDC_DEV_IDs always give different TopoMojo tenants, none with a hex letter"
 
 for o in "SDDC_DS_DIR=crucible-dev-tim" "SDDC_DS_DIR=crucible-dev" "SDDC_DS_DIR=other-dir" "SDDC_DS_DIR=crucible-dev-tim/crucible-dev-xyz" \
-         "SDDC_DS_DIR=Crucible-Dev-Tim/crucible-dev-xyz" "SDDC_VM_FOLDER=/DC/vm/crucible-dev-tim" "SDDC_VM_FOLDER=/DC/vm/Workloads"; do
+         "SDDC_DS_DIR=Crucible-Dev-Tim/crucible-dev-xyz" "SDDC_VM_FOLDER=/DC/vm/crucible-dev-tim" "SDDC_VM_FOLDER=/DC/vm/Workloads" \
+         "SDDC_VM_FOLDER=/DC/vm/crucible-dev-xyz/../Production" "SDDC_DS_DIR=crucible-dev-xyz/.." "SDDC_DS_DIR=crucible-dev-xyz//x"; do
     out=$(export "$o"; run 'echo NAMED') || true
-    [[ "$out" != *NAMED* && "$out" == *crucible-dev-xyz* ]] || fail "accepted the override $o: $out"
+    [[ "$out" != *NAMED* && ( "$out" == *crucible-dev-xyz* || "$out" == *"plain path"* ) ]] || fail "accepted the override $o: $out"
 done
 out=$(SDDC_DS_DIR=sub/crucible-dev-xyz SDDC_VM_FOLDER=/DC/vm/crucible-dev-xyz run 'assert_deletable sub/crucible-dev-xyz/caster/x.iso && echo OK'); [[ "$out" == *OK* ]] || fail "refused an override that keeps xyz's folder: $out"
 pass "SDDC_DS_DIR and SDDC_VM_FOLDER overrides must keep the developer's own folder and can't point at another's"

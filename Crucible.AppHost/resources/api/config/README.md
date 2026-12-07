@@ -183,7 +183,7 @@ ids, so check with the team. Different ids always give different tenants.
 
 You can override `SDDC_POOL`, `SDDC_DS_DIR` and `SDDC_VM_FOLDER`, and preflight warns
 when you do. `SDDC_DS_DIR` and `SDDC_VM_FOLDER` must still have your own
-`crucible-dev-<id>` folder in their path, and no other `crucible-dev*` folder.
+`crucible-dev-<id>` folder in their path, no other `crucible-dev*` folder, and no `.` or `..`.
 
 Setup needs `govc`. The script's guards have tests that use a fake `govc`:
 `scripts/tests/setup-crucible-sddc-test.sh`.
