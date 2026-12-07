@@ -13,6 +13,14 @@ Pod__IsoStore=[<datastore>] topomojo
 Pod__PoolPath=<pool-path>
 Pod__IgnoreCertificateErrors=true
 Pod__TicketUrlHandler=querystring
+# Browsers can't reach the private ESXi addresses in console tickets. With the
+# querystring handler, TopoMojo swaps the ticket host for this one: set it to the
+# console proxy (the same host as RewriteHost__RewriteHostUrl in player-vm-api.conf).
+# Core__ConsoleHost=<console-proxy-host>
+# On a vCenter that another TopoMojo also uses, set a tenant of lowercase letters g-z only,
+# one per developer. Without one, TopoMojo's network clean-up deletes the other instance's
+# networks. scripts/setup-crucible-sddc.sh derives yours from SDDC_DEV_ID and prints it.
+# Core__Tenant=<tenant>
 Pod__SupportsSubfolders=true
 FileUpload__IsoRoot=/mnt/isos
 FileUpload__UseDatastoreApi=false
