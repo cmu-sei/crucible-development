@@ -152,8 +152,8 @@ changes beyond the connection and storage values entered during setup.
 
 On an SDDC that production also uses, keep dev work in one resource pool and one
 datastore folder. `scripts/setup-crucible-sddc.sh` checks a vSphere profile for that and
-builds a sandbox for each developer. Set `SDDC_DEV_ID` to your initials (2-4 lowercase
-letters); every name the script uses on the SDDC carries it, so developers sharing an SDDC
+builds a sandbox for each developer. Set `SDDC_DEV_ID` to your initials, or any 2-4
+lowercase letters; every name the script uses on the SDDC carries it, so developers sharing an SDDC
 don't share a sandbox. `status` and `clean` read it from the state file when it isn't set.
 
 ```bash
@@ -177,6 +177,11 @@ With `SDDC_DEV_ID=abc` the sandbox is:
 | VM folder (`SDDC_VM_FOLDER`) | `/SDDC-Datacenter/vm/Workloads/crucible-dev-abc` |
 | VMs and TopoMojo template | `crucible-test-abc-*` |
 | TopoMojo tenant (`Core__Tenant`) | `mojoghi` |
+
+Pick an id no other developer on the SDDC uses. Because `a`-`f` shift to `g`-`l`, two
+ids can also give the same tenant (`abc` and `ghi` both give `mojoghi`), and then each
+TopoMojo's network clean-up can delete the other's networks. The script can't see other
+developers' ids, so check with the team.
 
 Preflight warns when a location is overridden. Setup needs `govc`. The script's guards have tests that use a fake `govc`:
 `scripts/tests/setup-crucible-sddc-test.sh`.

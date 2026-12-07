@@ -16,7 +16,8 @@
 # remove objects recorded in the state file by setup, and only delete files under <SDDC_DS_DIR>/caster.
 # TopoMojo's tenant (Core__Tenant) is also per developer: "mojo" plus the initials with a-f shifted to g-l, because a
 # tenant may hold no hex letters (abc -> mojoghi). The pool can be shared because TopoMojo only sees VMs and networks
-# of its own tenant.
+# of its own tenant. Pick an id no other developer uses, and mind that two ids can give one tenant (abc and ghi both
+# give mojoghi); this script can't see other developers' ids.
 # On vSAN a VM's home folder can't sit inside another folder, so every VM (this script's and TopoMojo's) gets its own
 # top-level folder at the datastore root, named after the VM. Disks and ISOs stay under SDDC_DS_DIR, and deleting the
 # VM removes its home folder.
