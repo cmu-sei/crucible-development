@@ -58,7 +58,7 @@ run() {
 }
 
 topo() { # topo <extra lines>: write a vSphere topomojo.conf that passes, plus overrides
-    printf 'Pod__Url=https://vc1/sdk\nCore__Tenant=mojoxyz\nPod__PoolPath=DC/Cl/Pool\nPod__VmStore=[ds] crucible-dev-xyz/topomojo\nPod__DiskStore=[ds] crucible-dev-xyz/topomojo\nPod__IsoStore=[ds] crucible-dev-xyz/topomojo\nCore__ConsoleHost=proxy\n%s\n' "$1" > "$PROFILE/topomojo.conf"
+    printf 'Pod__Url=https://vc1/sdk\nCore__Tenant=mojoxyzz\nPod__PoolPath=DC/Cl/Pool\nPod__VmStore=[ds] crucible-dev-xyz/topomojo\nPod__DiskStore=[ds] crucible-dev-xyz/topomojo\nPod__IsoStore=[ds] crucible-dev-xyz/topomojo\nCore__ConsoleHost=proxy\n%s\n' "$1" > "$PROFILE/topomojo.conf"
 }
 
 state() { # state <json>
@@ -102,7 +102,7 @@ printf 'Pod__Url=https://vc1/sdk\nPod__HypervisorType=Vsphere\n' > "$PROFILE/top
 out=$(run 'check_topomojo_profile; echo "fails=$FAILS"'); [[ "$out" != *"fails=0"* ]] || fail "skipped checks for a vSphere profile without Pod__Type: $out"
 printf 'Pod__Url=https://pve:8006\nPod__HypervisorType=Proxmox\n' > "$PROFILE/topomojo.conf"
 out=$(run 'check_topomojo_profile; echo "fails=$FAILS"'); [[ "$out" == *"fails=0"* ]] || fail "Proxmox profile was checked: $out"
-printf ' pod__url = https://vc1/sdk\nPod__HypervisorType = Vsphere\n# Core__Tenant=mojoxyz\n' > "$PROFILE/topomojo.conf"
+printf ' pod__url = https://vc1/sdk\nPod__HypervisorType = Vsphere\n# Core__Tenant=mojoxyzz\n' > "$PROFILE/topomojo.conf"
 out=$(run 'check_topomojo_profile; echo "fails=$FAILS"'); [[ "$out" != *"fails=0"* ]] || fail "spaced or lowercase keys skipped the checks, or a comment counted: $out"
 pass "TopoMojo checks follow Pod__Url and Pod__HypervisorType (keys trimmed, any case), not Pod__Type"
 
@@ -282,7 +282,7 @@ PATH="$WORK/envbin:$PATH" GOVC_DATASTORE=prodDatastore GOVC_DATASTORE_CLUSTER=pr
 ! grep -q s3cret-pw "$FAKE/argv" || fail "the vCenter password is on a command line"
 pass "vc_write refuses when its govc arguments aren't the object it checked, and govc ignores environment defaults"
 
-out=$(SDDC_DS_DIR=other-dir run 'check_sandbox_overrides; echo "fails=$FAILS"'); [[ "$out" == *"SDDC_DS_DIR is overridden"* && "$out" == *"fails=0"* ]] || fail "no warning for an overridden SDDC_DS_DIR: $out"
+out=$(SDDC_DS_DIR=other/crucible-dev-xyz run 'check_sandbox_overrides; echo "fails=$FAILS"'); [[ "$out" == *"SDDC_DS_DIR is overridden"* && "$out" == *"fails=0"* ]] || fail "no warning for an overridden SDDC_DS_DIR: $out"
 out=$(POOL=SDDC-Datacenter/Cluster-1/CMU-Testing run 'check_sandbox_overrides'); [[ -z "$out" ]] || fail "warned with the defaults: $out"
 pass "preflight warns when the sandbox location is overridden"
 
@@ -399,9 +399,25 @@ pass "setup --dry-run also refuses a state made on another vCenter"
 
 # ---------------------------------------------------------------- per-developer sandbox
 out=$(run 'echo "$SDDC_DS_DIR|$SDDC_VM_FOLDER|$NAME_TINYCORE|$NAME_TOPO_TEMPLATE|$TOPO_TENANT"')
-[[ "$out" == "crucible-dev-xyz|/SDDC-Datacenter/vm/Workloads/crucible-dev-xyz|crucible-test-xyz-tinycore|crucible-test-xyz-tinycore-topomojo|mojoxyz" ]] || fail "names not derived from SDDC_DEV_ID: $out"
-out=$(DEV=abc run 'echo "$TOPO_TENANT"'); [[ "$out" == mojoghi ]] || fail "hex letters in the id were not shifted out of the tenant: $out"
+[[ "$out" == "crucible-dev-xyz|/SDDC-Datacenter/vm/Workloads/crucible-dev-xyz|crucible-test-xyz-tinycore|crucible-test-xyz-tinycore-topomojo|mojoxyzz" ]] || fail "names not derived from SDDC_DEV_ID: $out"
+out=$(DEV=abc run 'echo "$TOPO_TENANT"'); [[ "$out" == mojozgzhzi ]] || fail "hex letters in the id were not escaped out of the tenant: $out"
 pass "the sandbox folders, VM names and TopoMojo tenant are derived from SDDC_DEV_ID, with no hex letter in the tenant"
+
+# every 2-letter id, plus ids that a plain shift or a careless escape would merge, must give distinct, non-hex tenants
+{ for a in {a..z}; do for b in {a..z}; do echo "$a$b"; done; done; printf '%s\n' abc ghi zgh azg zzz zgzg gzg; } > "$WORK/ids"
+tenants=$(run 'while read -r i; do SDDC_DEV_ID=$i SDDC_DS_DIR= SDDC_VM_FOLDER=; set_sandbox_names; echo "$TOPO_TENANT"; done < "$WORK/ids"')
+[[ -z "$(sort <<< "$tenants" | uniq -d)" ]] || fail "two ids gave one tenant: $(sort <<< "$tenants" | uniq -d | head -3)"
+[[ "$(wc -l <<< "$tenants")" -eq "$(sort -u "$WORK/ids" | wc -l)" ]] || fail "not one tenant per id: $(head -3 <<< "$tenants")"
+! grep -q '[0-9a-f]' <<< "$tenants" || fail "a tenant has a hex letter: $(grep '[0-9a-f]' <<< "$tenants" | head -3)"
+pass "different SDDC_DEV_IDs always give different TopoMojo tenants, none with a hex letter"
+
+for o in "SDDC_DS_DIR=crucible-dev-tim" "SDDC_DS_DIR=crucible-dev" "SDDC_DS_DIR=other-dir" "SDDC_DS_DIR=crucible-dev-tim/crucible-dev-xyz" \
+         "SDDC_DS_DIR=Crucible-Dev-Tim/crucible-dev-xyz" "SDDC_VM_FOLDER=/DC/vm/crucible-dev-tim" "SDDC_VM_FOLDER=/DC/vm/Workloads"; do
+    out=$(export "$o"; run 'echo NAMED') || true
+    [[ "$out" != *NAMED* && "$out" == *crucible-dev-xyz* ]] || fail "accepted the override $o: $out"
+done
+out=$(SDDC_DS_DIR=sub/crucible-dev-xyz SDDC_VM_FOLDER=/DC/vm/crucible-dev-xyz run 'assert_deletable sub/crucible-dev-xyz/caster/x.iso && echo OK'); [[ "$out" == *OK* ]] || fail "refused an override that keeps xyz's folder: $out"
+pass "SDDC_DS_DIR and SDDC_VM_FOLDER overrides must keep the developer's own folder and can't point at another's"
 
 for id in "" ARW a abcde ar1 'a-b'; do
     out=$(DEV="$id" run 'set_sandbox_names; echo NAMED') || true
@@ -424,6 +440,9 @@ if run 'check_state_target setup' > "$WORK/out"; then fail "setup bound a pre-SD
 reset_fake; state '{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[],"files":[]}'
 run 'check_state_target setup' > "$WORK/out" || fail "setup refused an empty pre-SDDC_DEV_ID state: $(cat "$WORK/out")"
 jq -e '.devId == "xyz"' "$WORK/state.json" > /dev/null || fail "setup did not record SDDC_DEV_ID: $(cat "$WORK/state.json")"
+reset_fake; state '{"vcHost":"vc1","dsName":"ds","viewId":"x","vms":[],"files":[]}'
+run cmd_clean > "$WORK/out" || fail "clean refused an empty pre-SDDC_DEV_ID state: $(cat "$WORK/out")"
+[[ ! -f "$WORK/state.json" ]] || fail "clean left an empty pre-SDDC_DEV_ID state behind"
 pass "a state is bound to the SDDC_DEV_ID that made it, and one from before SDDC_DEV_ID is bound only when empty"
 
 mkdir -p "$WORK/repo/Crucible.AppHost/resources/api/config/local/t" "$WORK/repo/scripts/sddc"
@@ -434,5 +453,14 @@ mkdir -p "$WORK/repo/Crucible.AppHost/resources/api/config/local/u"
 out=$(DEV= run 'REPO_ROOT="$WORK/repo"; SCRIPT_DIR="$WORK/repo/scripts"; parse_args preflight u; echo PARSED') || true
 [[ "$out" != *PARSED* && "$out" == *"set SDDC_DEV_ID"* ]] || fail "ran without SDDC_DEV_ID or a state to read it from: $out"
 pass "without SDDC_DEV_ID the id comes from the state, and with neither the script stops"
+
+out=$(run 'REPO_ROOT="$WORK/repo"; SCRIPT_DIR="$WORK/repo/scripts"; parse_args status u; echo "$VIEW_NAME|$TOPO_WORKSPACE_NAME"')
+[[ "$out" == *"SDDC Console Test (xyz, u)|crucible-test-xyz SDDC lab (u)"* ]] || fail "the Player view and TopoMojo workspace names don't carry the id: $out"
+reset_fake; state "${S/\"devId\":\"xyz\"/\"devId\":\"tim\"}"
+out=$(run 'warn_state_dev'); [[ "$out" == *"SDDC_DEV_ID=tim"* ]] || fail "no warning for a state made with another id: $out"
+reset_fake; state "$S"; out=$(run 'warn_state_dev'); [[ -z "$out" ]] || fail "warned for a state made with this id: $out"
+topo ""; sed -i "s/^Core__Tenant=.*/Core__Tenant=mojotst/" "$PROFILE/topomojo.conf"; out=$(run 'check_topomojo_profile' || true); [[ "$out" == *"set Core__Tenant=mojoxyzz"* ]] || fail "the tenant failure doesn't give the line to set: $out"
+topo ""
+pass "the view and workspace names carry the id, status and preflight warn about a state made with another id, and a wrong tenant names the fix"
 
 printf '\n%d checks passed\n' "$PASSES"

@@ -7,17 +7,18 @@
 # ============================================================
 #
 # The SDDC is shared and mostly production. Each developer gets a sandbox of their own, named by SDDC_DEV_ID: your
-# initials, 2-4 lowercase letters (required; status and clean also read it from the state file). With SDDC_DEV_ID=abc,
+# initials, 2-4 lowercase letters (required; when unset, it is read from the state file). With SDDC_DEV_ID=abc,
 # every vCenter write this script makes is confined to:
 #   resource pool      SDDC_POOL      (default: SDDC-Datacenter/Cluster-1/CMU-Testing, shared by all developers)
 #   datastore folder   SDDC_DS_DIR    (default: crucible-dev-abc, on the datastore from the profile)
 #   VM folder          SDDC_VM_FOLDER (default: /SDDC-Datacenter/vm/Workloads/crucible-dev-abc)
 # and every object it creates is named crucible-test-abc-*. Writes outside that scope are refused. clean/reset only
 # remove objects recorded in the state file by setup, and only delete files under <SDDC_DS_DIR>/caster.
-# TopoMojo's tenant (Core__Tenant) is also per developer: "mojo" plus the initials with a-f shifted to g-l, because a
-# tenant may hold no hex letters (abc -> mojoghi). The pool can be shared because TopoMojo only sees VMs and networks
-# of its own tenant. Pick an id no other developer uses, and mind that two ids can give one tenant (abc and ghi both
-# give mojoghi); this script can't see other developers' ids.
+# TopoMojo's tenant (Core__Tenant) is also per developer: "mojo" plus the initials, with each hex letter a-f written as
+# zg-zl and z as zz, because a tenant may hold no hex letters (abc -> mojozgzhzi, tim -> mojotim). Distinct ids always
+# give distinct tenants. The pool can be shared because TopoMojo only sees VMs and networks of its own tenant. Pick an
+# id no other developer uses; this script can't see other developers' ids.
+# SDDC_DS_DIR and SDDC_VM_FOLDER can be overridden, but must keep a crucible-dev-<id> folder of your own in the path.
 # On vSAN a VM's home folder can't sit inside another folder, so every VM (this script's and TopoMojo's) gets its own
 # top-level folder at the datastore root, named after the VM. Disks and ISOs stay under SDDC_DS_DIR, and deleting the
 # VM removes its home folder.
@@ -40,7 +41,7 @@
 #   crucible-test-<id>-tinycore   TinyCore ISO (24 MB) on a small VM: fast console/deploy tests
 #   crucible-test-<id>-ubuntu     Ubuntu 24.04 cloud image OVA, marked as a template: OVA import/clone tests
 #   TopoMojo                 a stock template crucible-test-<id>-tinycore-topomojo (the TinyCore ISO, no disk, no NIC) linked
-#                            into the workspace "crucible-test SDDC lab (<env>)". Launching that workspace, from TopoMojo
+#                            into the workspace "crucible-test-<id> SDDC lab (<env>)". Launching that workspace, from TopoMojo
 #                            or a Moodle mod_topomojo activity, deploys a VM into the sandbox pool. The template has no
 #                            network because TopoMojo builds NSX segments for networks, which needs the Pod__Sddc__* keys.
 # Networks: nothing is created. TopoMojo makes its own per-workspace NSX segments at runtime through its Pod__Uplink and
@@ -135,11 +136,12 @@ parse_args() {
     SETTINGS_FILE="$REPO_ROOT/Crucible.AppHost/appsettings.Development.json"
     [[ -d "$PROFILE_DIR" ]] || die "no profile directory for env '$ENV_NAME' (expected ${PROFILE_DIR#$REPO_ROOT/})"
     STATE_FILE="$SCRIPT_DIR/sddc/.state-$ENV_NAME.json"
-    VIEW_NAME="SDDC Console Test ($ENV_NAME)"
-    TOPO_WORKSPACE_NAME="crucible-test SDDC lab ($ENV_NAME)"
-    # status and clean can take the id from the state, so they still work in a shell that doesn't set it
+    # every command can take the id from the state, so status and clean still work in a shell that doesn't set it
     [[ -n "$SDDC_DEV_ID" ]] || SDDC_DEV_ID=$(state_get '.devId // empty')
     set_sandbox_names
+    # the id is in these too, so developers sharing a Player or TopoMojo don't find each other's by name
+    VIEW_NAME="SDDC Console Test ($SDDC_DEV_ID, $ENV_NAME)"
+    TOPO_WORKSPACE_NAME="crucible-test-$SDDC_DEV_ID SDDC lab ($ENV_NAME)"
 }
 
 # Everything this script makes on the SDDC carries the developer id, so developers sharing an SDDC don't share a sandbox.
@@ -150,14 +152,32 @@ set_sandbox_names() {
     DEFAULT_SDDC_VM_FOLDER="/SDDC-Datacenter/vm/Workloads/crucible-dev-$SDDC_DEV_ID"
     SDDC_DS_DIR="${SDDC_DS_DIR:-$DEFAULT_SDDC_DS_DIR}"
     SDDC_VM_FOLDER="${SDDC_VM_FOLDER:-$DEFAULT_SDDC_VM_FOLDER}"
+    check_own_folder SDDC_DS_DIR "$SDDC_DS_DIR"
+    check_own_folder SDDC_VM_FOLDER "$SDDC_VM_FOLDER"
     SDDC_CASTER_DIR="$SDDC_DS_DIR/caster"   # seed ISOs and Caster runs; the only datastore path clean/reset may delete from
     SDDC_TOPO_DIR="$SDDC_DS_DIR/topomojo"   # TopoMojo VmStore/DiskStore/IsoStore; TopoMojo manages these itself, so this script never deletes here
     NAME_PREFIX="crucible-test-$SDDC_DEV_ID-"
     NAME_TINYCORE="${NAME_PREFIX}tinycore"
     NAME_UBUNTU="${NAME_PREFIX}ubuntu"
     NAME_TOPO_TEMPLATE="${NAME_PREFIX}tinycore-topomojo"   # TopoMojo names its VMs <template>#<gamespace>, so vCenter shows whose they are
-    # TopoMojo reads a tenant as the leading non-hex letters of a name's tag, so the hex letters a-f are shifted to g-l
-    TOPO_TENANT="mojo$(tr a-f g-l <<< "$SDDC_DEV_ID")"
+    # TopoMojo reads a tenant as the leading non-hex letters of a name's tag, so the tenant can hold no a-f. Writing
+    # z as zz and a-f as zg-zl keeps it reversible, so two ids never share a tenant (a plain a-f -> g-l shift would
+    # give abc and ghi the same one, and each TopoMojo's network cleanup would then delete the other's networks).
+    TOPO_TENANT="mojo$(sed 's/z/zz/g; s/a/zg/g; s/b/zh/g; s/c/zi/g; s/d/zj/g; s/e/zk/g; s/f/zl/g' <<< "$SDDC_DEV_ID")"
+}
+
+# An override may move the sandbox, but not into another developer's folder or the old shared one: the guards trust
+# these paths, so clean could otherwise delete files there.
+check_own_folder() { # check_own_folder <variable name> <path>
+    local c own=0 parts
+    IFS=/ read -ra parts <<< "$2"
+    for c in "${parts[@]}"; do
+        if [[ "$c" == "crucible-dev-$SDDC_DEV_ID" ]]; then own=1
+        elif [[ "${c,,}" == crucible-dev || "${c,,}" == crucible-dev-* ]]; then
+            die "$1 '$2' is in '$c', another developer's sandbox folder or the old shared one; yours is crucible-dev-$SDDC_DEV_ID"
+        fi
+    done
+    [[ $own -eq 1 ]] || die "$1 '$2' must keep your sandbox folder, crucible-dev-$SDDC_DEV_ID, in its path"
 }
 
 need_tools() {
@@ -327,8 +347,9 @@ check_state_target() { # check_state_target <setup|clean>
         # An older version wrote states without a target, or with the names every developer shared. Binding one that
         # already lists objects to the current target could aim clean at another vCenter's files or another
         # developer's objects, so only an empty state is bound.
-        if [[ "$1" == setup && "$(state_get '(.vms | length) + (.files | length) + ([.topomojo.workspaceId?, .topomojo.templateId?] | map(select(. != null and . != "")) | length)')" == 0 ]]; then
-            state_update --arg v "$VC_HOST" --arg d "$DS_NAME" --arg i "$SDDC_DEV_ID" '.vcHost=$v | .dsName=$d | .devId=$i'
+        # clean has nothing to remove from an empty one, so it just goes on and deletes the state.
+        if [[ "$(state_get '(.vms | length) + (.files | length) + ([.topomojo.workspaceId?, .topomojo.templateId?] | map(select(. != null and . != "")) | length)')" == 0 ]]; then
+            [[ "$1" != setup ]] || state_update --arg v "$VC_HOST" --arg d "$DS_NAME" --arg i "$SDDC_DEV_ID" '.vcHost=$v | .dsName=$d | .devId=$i'
             return 0
         fi
         die "the state for $ENV_NAME lists objects but not the vCenter, datastore and SDDC_DEV_ID they were made with (an older version of this script made it). Clean it with that version, or remove its objects by hand and delete ${STATE_FILE#$REPO_ROOT/}"
@@ -336,6 +357,12 @@ check_state_target() { # check_state_target <setup|clean>
     [[ "$vc" == "$VC_HOST" ]] || die "the state for $ENV_NAME was made on vCenter $vc, but the profile now points at $VC_HOST; refusing"
     [[ "$ds" == "$DS_NAME" ]] || die "the state for $ENV_NAME was made on datastore $ds, but the profile now uses $DS_NAME; refusing"
     [[ "$dev" == "$SDDC_DEV_ID" ]] || die "the state for $ENV_NAME was made with SDDC_DEV_ID=$dev, but it is now $SDDC_DEV_ID; refusing"
+}
+
+# preflight and status only read, so a state made with another id is a warning there; setup and clean refuse it
+warn_state_dev() {
+    local dev; dev=$(state_get '.devId // empty')
+    [[ -z "$dev" || "$dev" == "$SDDC_DEV_ID" ]] || warn "the state for $ENV_NAME was made with SDDC_DEV_ID=$dev, but it is now $SDDC_DEV_ID; the names below are $SDDC_DEV_ID's, and setup and clean will refuse this state"
 }
 
 # ------------------------------------------------------------
@@ -392,8 +419,8 @@ check_topomojo_profile() {
     hv=$(conf_get "$f" Pod__HypervisorType)
     if [[ -z "$(conf_get "$f" Pod__Url)" || "${hv,,}" == proxmox ]]; then ok "TopoMojo does not use vSphere in this profile; skipping its safety checks"; return 0; fi
     tenant=$(conf_get "$f" Core__Tenant)
-    if [[ "$tenant" == "$TOPO_TENANT" ]]; then ok "TopoMojo Core__Tenant='$tenant' (yours alone and non-hex, so network cleanup stays off production and other developers)"
-    else bad "TopoMojo Core__Tenant is '${tenant:-unset}'; for SDDC_DEV_ID=$SDDC_DEV_ID it must be '$TOPO_TENANT'. A hex letter lets its network cleanup delete production port groups/segments, and a tenant shared with another developer lets it delete theirs"; fi
+    if [[ "$tenant" == "$TOPO_TENANT" ]]; then ok "TopoMojo Core__Tenant='$tenant' (derived from SDDC_DEV_ID: non-hex, and no other id gives it, so network cleanup stays off production and other developers' networks)"
+    else bad "TopoMojo Core__Tenant is '${tenant:-unset}'; set Core__Tenant=$TOPO_TENANT in ${f#$REPO_ROOT/} (derived from SDDC_DEV_ID=$SDDC_DEV_ID). A hex letter lets its network cleanup delete production port groups/segments, and a tenant shared with another developer lets it delete theirs"; fi
     [[ "$(conf_get "$f" Pod__PoolPath)" == "$SDDC_POOL" ]] && ok "TopoMojo pool is the sandbox pool" \
         || bad "TopoMojo Pod__PoolPath is '$(conf_get "$f" Pod__PoolPath)', not the sandbox pool '$SDDC_POOL'"
     store=$(conf_get "$f" Pod__IsoStore)
@@ -467,6 +494,7 @@ cmd_preflight() {
     [[ -d "$PROFILE_DIR" ]] || { bad "no profile directory ${PROFILE_DIR#$REPO_ROOT/} (run scripts/configure-hypervisors.sh)"; return 1; }
     load_vcenter
     check_sandbox_overrides
+    warn_state_dev
     check_selected_profile
     check_player_vm_profile
     check_topomojo_profile
@@ -888,6 +916,7 @@ cmd_setup() {
 
 cmd_status() {
     load_vcenter; get_token
+    warn_state_dev
     local view; view=$(state_get '.viewId')
     [[ -n "$view" ]] || die "no state for $ENV_NAME; run setup first"
     printf 'View "%s": %s/views/%s\n' "$VIEW_NAME" "$VM_UI" "$view"

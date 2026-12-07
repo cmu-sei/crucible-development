@@ -154,7 +154,7 @@ On an SDDC that production also uses, keep dev work in one resource pool and one
 datastore folder. `scripts/setup-crucible-sddc.sh` checks a vSphere profile for that and
 builds a sandbox for each developer. Set `SDDC_DEV_ID` to your initials, or any 2-4
 lowercase letters; every name the script uses on the SDDC carries it, so developers sharing an SDDC
-don't share a sandbox. `status` and `clean` read it from the state file when it isn't set.
+don't share a sandbox. When it isn't set, the script reads it from the profile's state file.
 
 ```bash
 export SDDC_DEV_ID=abc
@@ -176,21 +176,23 @@ With `SDDC_DEV_ID=abc` the sandbox is:
 | Datastore folder (`SDDC_DS_DIR`) | `crucible-dev-abc` |
 | VM folder (`SDDC_VM_FOLDER`) | `/SDDC-Datacenter/vm/Workloads/crucible-dev-abc` |
 | VMs and TopoMojo template | `crucible-test-abc-*` |
-| TopoMojo tenant (`Core__Tenant`) | `mojoghi` |
+| TopoMojo tenant (`Core__Tenant`) | `mojozgzhzi` |
 
-Pick an id no other developer on the SDDC uses. Because `a`-`f` shift to `g`-`l`, two
-ids can also give the same tenant (`abc` and `ghi` both give `mojoghi`), and then each
-TopoMojo's network clean-up can delete the other's networks. The script can't see other
-developers' ids, so check with the team.
+Pick an id no other developer on the SDDC uses; the script can't see other developers'
+ids, so check with the team. Different ids always give different tenants.
 
-Preflight warns when a location is overridden. Setup needs `govc`. The script's guards have tests that use a fake `govc`:
+You can override `SDDC_POOL`, `SDDC_DS_DIR` and `SDDC_VM_FOLDER`, and preflight warns
+when you do. `SDDC_DS_DIR` and `SDDC_VM_FOLDER` must still have your own
+`crucible-dev-<id>` folder in their path, and no other `crucible-dev*` folder.
+
+Setup needs `govc`. The script's guards have tests that use a fake `govc`:
 `scripts/tests/setup-crucible-sddc-test.sh`.
 
 Preflight fails unless `topomojo.conf` keeps TopoMojo inside the sandbox:
 
 | Setting | Value |
 |---------|-------|
-| `Core__Tenant` | `mojo` plus your initials with `a`-`f` shifted to `g`-`l` (`abc` gives `mojoghi`); setup prints it. TopoMojo's network clean-up deletes every tagged network with no VM in its own tenant. A tenant with a hex letter reaches production's networks, and a tenant shared with another developer reaches theirs. |
+| `Core__Tenant` | `mojo` plus your initials, with each hex letter `a`-`f` written as `zg`-`zl` and `z` as `zz` (`abc` gives `mojozgzhzi`, `tim` gives `mojotim`); setup prints it. TopoMojo's network clean-up deletes every tagged network with no VM in its own tenant. A tenant with a hex letter reaches production's networks, and a tenant shared with another developer reaches theirs. |
 | `Pod__PoolPath` | The sandbox pool |
 | `Pod__VmStore`, `Pod__DiskStore`, `Pod__IsoStore` | `[<datastore>] <SDDC_DS_DIR>/topomojo` |
 | `Core__ConsoleHost` | With the default `querystring` ticket handler: the console proxy, the same host as `RewriteHost__RewriteHostUrl` in `player-vm-api.conf`. Without it, TopoMojo consoles point at private ESXi addresses and time out. |
@@ -200,8 +202,9 @@ Preflight fails unless `topomojo.conf` keeps TopoMojo inside the sandbox:
 vCenter, datastore or `SDDC_DEV_ID`, and destroys a VM only when its UUID matches the one setup recorded
 and all its disks are in its own folder.
 
-Setup also adds a TopoMojo workspace, `crucible-test SDDC lab (<profile>)`, that links a
-stock template, `crucible-test-tinycore-topomojo`. The template boots the TinyCore ISO with
+Setup also adds a TopoMojo workspace, `crucible-test-<id> SDDC lab (<profile>)`, that links a
+stock template, `crucible-test-<id>-tinycore-topomojo`, and a Player view,
+`SDDC Console Test (<id>, <profile>)`. The template boots the TinyCore ISO with
 no disk and no network, so launching the workspace deploys one VM into the sandbox pool
 without needing TopoMojo's NSX settings. Use the workspace id that `status` prints for a
 Moodle `mod_topomojo` activity. Setup copies the ISO into TopoMojo's public ISO folder,
@@ -209,8 +212,8 @@ Moodle `mod_topomojo` activity. Setup copies the ISO into TopoMojo's public ISO 
 copy. `clean` deletes the workspace, with its gamespace VMs, and then the template, but only
 the ones this machine's setup created and only while they keep their names.
 
-The seed VM names are fixed, so every machine pointed at the same SDDC shares one sandbox.
-Only the machine whose setup created a VM can remove it; setup elsewhere uses it and warns.
+Two machines that use the same `SDDC_DEV_ID` share that developer's sandbox. Only the
+machine whose setup created a VM can remove it; setup on the other uses it and warns.
 
 On vSAN each VM's home folder is a separate folder at the datastore root, named after
 the VM; deleting the VM removes it. Keep large ISO libraries out of the sandbox folder,
