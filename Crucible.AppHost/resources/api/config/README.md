@@ -152,9 +152,12 @@ changes beyond the connection and storage values entered during setup.
 
 On an SDDC that production also uses, keep dev work in one resource pool and one
 datastore folder. `scripts/setup-crucible-sddc.sh` checks a vSphere profile for that and
-builds the sandbox:
+builds a sandbox for each developer. Set `SDDC_DEV_ID` to your initials (2-4 lowercase
+letters); every name the script uses on the SDDC carries it, so developers sharing an SDDC
+don't share a sandbox. `status` and `clean` read it from the state file when it isn't set.
 
 ```bash
+export SDDC_DEV_ID=abc
 ./scripts/setup-crucible-sddc.sh preflight <profile>   # checks only
 ./scripts/setup-crucible-sddc.sh setup <profile>       # folders, seed VMs, Player view, TopoMojo workspace
 ./scripts/setup-crucible-sddc.sh status <profile>      # console handshake per VM
@@ -165,23 +168,31 @@ Add `--dry-run` to print every vCenter and API write instead of making it. `clea
 `reset` list what they will remove and ask you to type `yes`. `--yes` skips the question
 for scripts; without a terminal they refuse unless it is given.
 
-The pool, datastore folder and VM folder are `SDDC_POOL`, `SDDC_DS_DIR` and
-`SDDC_VM_FOLDER`; see the script header for the defaults. Preflight warns when one is
-overridden. Setup needs `govc`. The script's guards have tests that use a fake `govc`:
+With `SDDC_DEV_ID=abc` the sandbox is:
+
+| Object | Default |
+|--------|---------|
+| Resource pool (`SDDC_POOL`) | `SDDC-Datacenter/Cluster-1/CMU-Testing`, shared by all developers |
+| Datastore folder (`SDDC_DS_DIR`) | `crucible-dev-abc` |
+| VM folder (`SDDC_VM_FOLDER`) | `/SDDC-Datacenter/vm/Workloads/crucible-dev-abc` |
+| VMs and TopoMojo template | `crucible-test-abc-*` |
+| TopoMojo tenant (`Core__Tenant`) | `mojoghi` |
+
+Preflight warns when a location is overridden. Setup needs `govc`. The script's guards have tests that use a fake `govc`:
 `scripts/tests/setup-crucible-sddc-test.sh`.
 
 Preflight fails unless `topomojo.conf` keeps TopoMojo inside the sandbox:
 
 | Setting | Value |
 |---------|-------|
-| `Core__Tenant` | Lowercase letters `g`-`z` only, such as `mojotst`. TopoMojo's network clean-up deletes every tagged network with no VM in its own tenant, so without one it deletes production's. |
+| `Core__Tenant` | `mojo` plus your initials with `a`-`f` shifted to `g`-`l` (`abc` gives `mojoghi`); setup prints it. TopoMojo's network clean-up deletes every tagged network with no VM in its own tenant. A tenant with a hex letter reaches production's networks, and a tenant shared with another developer reaches theirs. |
 | `Pod__PoolPath` | The sandbox pool |
 | `Pod__VmStore`, `Pod__DiskStore`, `Pod__IsoStore` | `[<datastore>] <SDDC_DS_DIR>/topomojo` |
 | `Core__ConsoleHost` | With the default `querystring` ticket handler: the console proxy, the same host as `RewriteHost__RewriteHostUrl` in `player-vm-api.conf`. Without it, TopoMojo consoles point at private ESXi addresses and time out. |
 
 `clean` deletes files only under `<SDDC_DS_DIR>/caster`, never under
 `<SDDC_DS_DIR>/topomojo`, which TopoMojo manages. It refuses a state file made on another
-vCenter or datastore, and destroys a VM only when its UUID matches the one setup recorded
+vCenter, datastore or `SDDC_DEV_ID`, and destroys a VM only when its UUID matches the one setup recorded
 and all its disks are in its own folder.
 
 Setup also adds a TopoMojo workspace, `crucible-test SDDC lab (<profile>)`, that links a
