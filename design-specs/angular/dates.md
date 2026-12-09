@@ -17,6 +17,7 @@ It defers to:
 2. **One format.** Two-digit day, month name, year, 24-hour time, short zone: `06 Nov 2026 16:40 EST`. Crucible is used by international, military and government partners, and a 24-hour clock avoids the AM/PM and noon/midnight misreads of a 12-hour one; a month name avoids day/month swaps (`6/5`). The formatter sets `hourCycle: 'h23'` and joins the parts itself (`formatToParts`), so the order is the same whatever the viewer's locale; midnight is `00:00`.
    - A **date-only** value (a calendar date with no time of day, such as `2026-11-06`) shows the date only, `06 Nov 2026`. It is a calendar date, not an instant: format it in UTC (`timeZone: 'UTC'`, no zone name) and never convert it to local time, or a viewer west of UTC sees the previous day.
    - A time-only value shows `16:40 EST`.
+   - **Seconds** (`06 Nov 2026 16:40:05 EST`) are shown only where events seconds apart have to be told apart: errors and status changes in lab deployments (Caster runs, TopoMojo and VM deploys, Steamfitter task results), submissions, and event or audit logs. Lists, Created and Modified columns, schedules and scenario times stay at minutes. Seconds are cut off, not rounded, so `16:40:59` shows `16:40`.
 3. **The zone name comes from `Intl.DateTimeFormat`** with `timeZoneName: 'short'`, computed for the date shown, not today, so a November date reads `EST` even in October. A zone with no short name shows an offset such as `GMT+8`. Never replace it with an invented abbreviation.
 4. **The locale is the browser's** for month and zone names. Pass `undefined` as the locale; the order of the parts and the 24-hour clock are fixed by the formatter, not by the locale.
 5. **API timestamps are UTC.** A string with no zone designator is read by `new Date()` as local time, which silently shifts every value. The shared formatter parses a timestamp with no zone designator as UTC, through one parse function (`parseApiDate`).
@@ -34,12 +35,12 @@ It defers to:
 All Crucible apps use one formatter, so the rules above are implemented once. It belongs in `@cmusei/crucible-common`. Each app implements exactly this contract until the library provides it, so the move is a change of import and nothing else.
 
 - `parseApiDate(value)`: the one parser (rule 5), used by the formatters and by sorting.
-- `formatDateTime(value)`: `06 Nov 2026 16:40 EST`.
+- `formatDateTime(value, { seconds })`: `06 Nov 2026 16:40 EST`, or `06 Nov 2026 16:40:05 EST` with `seconds: true`.
 - `formatDate(value)`: `06 Nov 2026`. A date-only value is formatted in UTC (rule 2); a timestamp is shown in the viewer's zone.
-- `formatTime(value)`: `16:40 EST`.
+- `formatTime(value, { seconds })`: `16:40 EST`, or `16:40:05 EST` with `seconds: true`.
 - Each accepts a string, a `Date`, `null` or `undefined`, and returns `''` for a missing or invalid value. A `YYYY-MM-DD` string is a date-only value; a `Date` argument is always an instant.
 - Each applies rules 2 to 5 above.
-- A pipe wraps each function for templates.
+- A pipe wraps each function for templates; the date-time and time pipes take the same `{ seconds: true }` argument.
 
 An app does not keep a private formatter, a private zone-abbreviation helper, or a `DatePipe` with a fixed pattern for a value shown to a user.
 
