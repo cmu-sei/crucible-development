@@ -1394,4 +1394,4 @@ Three Proxmox groups are created with role-based permissions:
 
 ## Devcontainer CI
 
-A GitHub Actions workflow (`.github/workflows/devcontainer-ci.yml`) builds the dev container on every pull request and on pushes to `main` (amd64 and arm64) using the [`devcontainers/ci`](https://github.com/devcontainers/ci) action, then runs `.devcontainer/ci-verify-tools.sh` inside it to confirm the core developer tools are installed. Repo cloning is skipped in CI via `CRUCIBLE_CI_SKIP_CLONE=1`. Builds on `main` are cached to GHCR so PR runs are faster.
+A GitHub Actions workflow (`.github/workflows/devcontainer-ci.yml`) builds the dev container on every pull request and on pushes to `main` (amd64 and arm64) using the [`devcontainers/ci`](https://github.com/devcontainers/ci) action, then runs `.devcontainer/ci-verify-tools.sh` inside it to confirm the core developer tools are installed and the docker-in-docker daemon starts and runs a container with a published port. Repo cloning is skipped in CI via `CRUCIBLE_CI_SKIP_CLONE=1`. Builds on `main` are cached to GHCR so PR runs are faster.
