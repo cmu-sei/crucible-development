@@ -43,7 +43,7 @@ if [[ ${2:-} == keycloak ]]; then
     fi
   }
   check_login 4320 chronicle.ui
-  check_login 4330 scenario-builder.ui
+  check_login 4330 mission-control.ui
   echo "RangerAI $mode UI routes, anonymous access checks and Keycloak login redirects passed."
   exit 0
 fi

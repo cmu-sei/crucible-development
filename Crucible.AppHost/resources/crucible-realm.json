@@ -1718,7 +1718,7 @@
       "frontchannelLogout": true
     },
     {
-      "clientId": "scenario-builder.ui",
+      "clientId": "mission-control.ui",
       "rootUrl": "http://localhost:4330",
       "adminUrl": "http://localhost:4330",
       "redirectUris": ["http://localhost:4330/*"],
@@ -1737,7 +1737,7 @@
       },
       "defaultClientScopes": [
         "web-origins",
-        "scenario-builder",
+        "mission-control",
         "acr",
         "profile",
         "roles",
@@ -1754,7 +1754,7 @@
       "frontchannelLogout": true
     },
     {
-      "clientId": "scenario-builder.api",
+      "clientId": "mission-control.api",
       "rootUrl": "http://localhost:5280",
       "adminUrl": "http://localhost:5280",
       "redirectUris": ["http://localhost:5280/*"],
@@ -1772,7 +1772,7 @@
       },
       "defaultClientScopes": [
         "web-origins",
-        "scenario-builder",
+        "mission-control",
         "acr",
         "profile",
         "roles",
@@ -1789,9 +1789,9 @@
       "frontchannelLogout": true
     },
     {
-      "clientId": "scenario-builder.service",
-      "name": "Scenario Builder (service)",
-      "description": "Scenario Builder's API calling Chronicle as itself, with client credentials.",
+      "clientId": "mission-control.service",
+      "name": "Mission Control (service)",
+      "description": "Mission Control's API calling Chronicle as itself, with client credentials.",
       "enabled": true,
       "clientAuthenticatorType": "client-secret",
       "secret": "f1d58ac0e58a3ab290d22ecd064a54dd",
@@ -2187,7 +2187,7 @@
       ]
     },
     {
-      "name": "scenario-builder",
+      "name": "mission-control",
       "description": "",
       "protocol": "openid-connect",
       "attributes": {
@@ -2198,14 +2198,14 @@
       },
       "protocolMappers": [
         {
-          "name": "scenario-builder",
+          "name": "mission-control",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-audience-mapper",
           "consentRequired": false,
           "config": {
             "id.token.claim": "false",
             "access.token.claim": "true",
-            "included.custom.audience": "scenario-builder"
+            "included.custom.audience": "mission-control"
           }
         }
       ]
