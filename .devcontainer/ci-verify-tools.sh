@@ -61,10 +61,12 @@ check pyyaml     python3 -c 'import yaml; print(yaml.__version__)'
 # The tool checks above stay offline and never contact a server. These exercise
 # the docker-in-docker daemon: dockerd answers, a container runs, and a published
 # port reaches it (containerd and the iptables backend the feature picks at
-# container start). The probe publishes on this container's own non-loopback
-# address, not 127.0.0.1: Docker's nat OUTPUT rule skips 127.0.0.0/8, so only a
-# non-loopback address goes through iptables DNAT rather than the userland
-# docker-proxy. They run even when a tool check failed, so one CI run reports
+# container start). The probe publishes on this container's own IPv4 address,
+# not 127.0.0.1, because Docker's nat OUTPUT rule skips 127.0.0.0/8. docker-proxy
+# also listens on that address and answers if DNAT doesn't apply, so the check
+# also requires httpd to log this address as the client: DNAT keeps the source,
+# docker-proxy connects from the bridge gateway. They run even when a tool check
+# failed, so one CI run reports
 # both. The image is on MCR, which has no anonymous pull rate limit, and is
 # multi-arch. Every Docker and curl call is bounded, so a hung daemon or dropped
 # traffic fails the check instead of stalling the job.
@@ -88,17 +90,18 @@ docker_check() {
     "$(timeout 5 docker info --format '{{.ServerVersion}} {{.Driver}} cgroup v{{.CgroupVersion}}')"
 
   local image=mcr.microsoft.com/azurelinux/busybox:1.36 addr port
-  addr=$(hostname -I | awk '{print $1}')
+  addr=$(hostname -I | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+(\.[0-9]+){3}$/) { print $i; exit } }')
   if [ -z "$addr" ]; then
-    echo "  FAIL  published-port (no non-loopback address from hostname -I)"
+    echo "  FAIL  published-port (no IPv4 address from hostname -I)"
     return 1
   fi
   # Unique name and a Docker-assigned host port, so the probe can't collide with
   # a developer's containers or another run of this script.
   probe="ci-verify-docker-probe-$$"
-  trap 'timeout 15 docker rm -f "$probe" >/dev/null 2>&1 || true' EXIT
+  trap 'timeout 15 docker rm -f "$probe" >/dev/null 2>&1 \
+    || echo "  warn  could not remove probe container $probe" >&2' EXIT
   if ! timeout 180 docker run -d --name "$probe" -p "${addr}::8080" "$image" \
-    sh -c 'mkdir -p /w && echo ok > /w/index.html && exec httpd -f -p 8080 -h /w' >/dev/null; then
+    sh -c 'mkdir -p /w && echo ok > /w/index.html && exec httpd -f -vv -p 8080 -h /w' >/dev/null; then
     echo "  FAIL  container    (docker run $image)"
     return 1
   fi
@@ -109,7 +112,7 @@ docker_check() {
     return 1
   fi
   deadline=$((SECONDS + 15))
-  until [ "$(curl -fsS --connect-timeout 2 --max-time 3 "http://${addr}:${port}/" 2>/dev/null)" = "ok" ]; do
+  until [ "$(curl -fsS --noproxy '*' --connect-timeout 2 --max-time 3 "http://${addr}:${port}/" 2>/dev/null)" = "ok" ]; do
     if [ "$SECONDS" -ge "$deadline" ]; then
       echo "  FAIL  published-port (no response on ${addr}:${port} within 15s)"
       probe_diagnostics
@@ -117,7 +120,14 @@ docker_check() {
     fi
     sleep 1
   done
-  printf '  ok    %-12s %s\n' container "ran $image, published port answered on ${addr}"
+  local log
+  log=$(timeout 5 docker logs "$probe" 2>&1 || true)
+  if ! grep -qF "${addr}]:" <<<"$log"; then
+    echo "  FAIL  iptables-dnat (port answered through docker-proxy, not iptables DNAT)"
+    probe_diagnostics
+    return 1
+  fi
+  printf '  ok    %-12s %s\n' container "ran $image, published port answered on ${addr} via DNAT"
 }
 docker_check || fail=1
 
