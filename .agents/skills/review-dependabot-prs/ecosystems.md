@@ -86,8 +86,10 @@ ran on what will land.
    check that matters. `npm ls --package-lock-only` doesn't catch a lockfile that's missing an
    entry.
 
-If `npm ci` fails, for example with `Missing: <pkg>@<version> from lock file`, the merged
-lockfile is inconsistent. Work out the cause in the worktree before removing it:
+If `npm ci` fails, run it on the base as well (reset the worktree as below). If the base fails the
+same way, the cause is the environment (network, engines) and not the batch. If only the merged
+tree fails, for example with `Missing: <pkg>@<version> from lock file`, the merged lockfile is
+inconsistent. Work out the cause in the worktree before removing it:
 - Defer the PR that causes it. That's the one whose lockfile lacks the named entry when compared
   with the current base, usually because its head is stale. It isn't the PR that bumps that
   package on purpose. If no single PR is to blame, reset the worktree to the base
