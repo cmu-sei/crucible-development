@@ -82,19 +82,24 @@ ran on what will land.
 2. Fetch each of those PRs' `pull/N/head` and merge it in plan order with
    `git merge --no-edit FETCH_HEAD`. If a merge stops on a text conflict, run `git merge --abort`
    and defer that PR ("rebase after the batch merges").
-3. In the folder that holds the lockfile, run `npm ci`, `npm ls` and the repo's build.
-4. Remove the worktree: `git -C <clone> worktree remove --force /tmp/<repo>-batch`.
+3. In the folder that holds the lockfile, run `npm ci` and the repo's build. `npm ci` is the
+   check that matters. `npm ls --package-lock-only` doesn't catch a lockfile that's missing an
+   entry.
 
-The merged lockfile is inconsistent if `npm ci` fails with `Missing: <pkg>@<version> from lock
-file`, or if `npm ls` reports invalid packages that it doesn't report on the base. In that case:
+If `npm ci` fails, for example with `Missing: <pkg>@<version> from lock file`, the merged
+lockfile is inconsistent. Work out the cause in the worktree before removing it:
 - Defer the PR that causes it. That's the one whose lockfile lacks the named entry when compared
   with the current base, usually because its head is stale. It isn't the PR that bumps that
-  package on purpose. If no single PR is to blame, defer the first PR in plan order after which
-  `npm ci` fails.
+  package on purpose. If no single PR is to blame, reset the worktree to the base
+  (`git reset --hard FETCH_HEAD` after fetching the base again) and redo the merges one at a time
+  with `npm ci` after each. Defer the first PR after which it fails.
 - Check the remaining `merge` lines again, from step 1.
 - At apply time, comment `@dependabot rebase` on the deferred PR once the rest have merged, or
   right away if no other PR is merging. If Dependabot refuses it, use `@dependabot recreate` (see
   "All ecosystems").
+
+When you're done, and before any re-check from step 1, remove the worktree:
+`git -C <clone> worktree remove --force /tmp/<repo>-batch`.
 
 ## NuGet (.NET APIs, crucible-common-dotnet)
 
