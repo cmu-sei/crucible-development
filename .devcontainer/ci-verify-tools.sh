@@ -65,11 +65,11 @@ check pyyaml     python3 -c 'import yaml; print(yaml.__version__)'
 # not 127.0.0.1, because Docker's nat OUTPUT rule skips 127.0.0.0/8. docker-proxy
 # also listens on that address and answers if DNAT doesn't apply, so the check
 # also requires httpd to log this address as the client: DNAT keeps the source,
-# docker-proxy connects from the bridge gateway. They run even when a tool check
-# failed, so one CI run reports
-# both. The image is on MCR, which has no anonymous pull rate limit, and is
-# multi-arch. Every Docker and curl call is bounded, so a hung daemon or dropped
-# traffic fails the check instead of stalling the job.
+# docker-proxy connects from the bridge gateway. These checks run even when a
+# tool check failed, so one CI run reports both. The image is on MCR, which has
+# no anonymous pull rate limit, and is multi-arch. Every Docker and curl call is
+# bounded, so a hung daemon or dropped traffic fails the check instead of
+# stalling the job.
 echo
 echo "Verifying the Docker daemon..."
 probe_diagnostics() {
@@ -90,7 +90,7 @@ docker_check() {
     "$(timeout 5 docker info --format '{{.ServerVersion}} {{.Driver}} cgroup v{{.CgroupVersion}}')"
 
   local image=mcr.microsoft.com/azurelinux/busybox:1.36 addr port
-  addr=$(hostname -I | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+(\.[0-9]+){3}$/) { print $i; exit } }')
+  addr=$(hostname -I | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print $i; exit } }')
   if [ -z "$addr" ]; then
     echo "  FAIL  published-port (no IPv4 address from hostname -I)"
     return 1
@@ -120,13 +120,18 @@ docker_check() {
     fi
     sleep 1
   done
-  local log
-  log=$(timeout 5 docker logs "$probe" 2>&1 || true)
-  if ! grep -qF "${addr}]:" <<<"$log"; then
-    echo "  FAIL  iptables-dnat (port answered through docker-proxy, not iptables DNAT)"
-    probe_diagnostics
-    return 1
-  fi
+  # busybox httpd -vv logs the client as "[::ffff:<ipv4>]:<port>: url:/". dockerd
+  # copies container output to its log asynchronously, so poll briefly.
+  local log client_re="(^|[[:space:]:[])${addr//./\\.}]?:[0-9]+: url:"
+  deadline=$((SECONDS + 5))
+  until log=$(timeout 5 docker logs "$probe" 2>&1) && grep -qE "$client_re" <<<"$log"; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "  FAIL  iptables-dnat (port answered through docker-proxy, not iptables DNAT)"
+      probe_diagnostics
+      return 1
+    fi
+    sleep 1
+  done
   printf '  ok    %-12s %s\n' container "ran $image, published port answered on ${addr} via DNAT"
 }
 docker_check || fail=1
