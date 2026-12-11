@@ -73,19 +73,24 @@ client on the PR head as `client.yml` does. Local check: in a worktree of the PR
 `test` builder in `angular.json` decides Karma or Vitest; Karma needs `CHROME_BIN` pointed at a
 Playwright Chromium under `~/.cache/ms-playwright`.
 
-**Check the batch.** Do this when the plan merges two or more PRs that change `package-lock.json`,
-or any such PR whose head is behind the base. In that case no PR's CI ran on what will land.
-1. Before applying, make a worktree of the base branch.
+**Check the batch.** Do this before writing `merge` lines when they include two or more PRs that
+change a `package-lock.json`, or any such PR whose head is behind the base. In that case no PR's CI
+ran on what will land.
+1. Make a worktree of the current base, not of a local branch:
+   `git -C <clone> fetch origin <base> && git -C <clone> worktree add --detach /tmp/<repo>-batch FETCH_HEAD`.
 2. Fetch each of those PRs' `pull/N/head` and merge it in plan order with
-   `git merge --no-edit FETCH_HEAD`.
-3. Run `npm ci` and the repo's build.
+   `git merge --no-edit FETCH_HEAD`. If a merge stops on a text conflict, run `git merge --abort`
+   and defer that PR ("rebase after the batch merges").
+3. In the folder that holds the lockfile, run `npm ci`, `npm ls` and the repo's build.
 
 If `npm ci` fails with `Missing: <pkg>@<version> from lock file`, or `npm ls` reports invalid
 packages, the merged lockfile is inconsistent:
-- Find the PR whose lockfile drops that entry.
-- Keep the other PRs as `merge` lines, and make that one a `defer` line ("rebase after the batch
-  merges").
-- Once the batch has merged, comment `@dependabot rebase` on it.
+- Defer the PR that causes it. That's the one whose lockfile drops or changes the named entry. If
+  none does on its own, it's the first PR in plan order after which `npm ci` fails.
+- Check the remaining `merge` lines again, from step 1.
+- Once the rest have merged, comment `@dependabot rebase` on the deferred PR, or right away if no
+  other PR is merging. If Dependabot refuses it, use `@dependabot recreate` (see "All
+  ecosystems").
 
 ## NuGet (.NET APIs, crucible-common-dotnet)
 

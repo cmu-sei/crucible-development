@@ -27,6 +27,10 @@ Applying doesn't do that review; it's a new run of the skill.
 
    Once it has rebuilt, refresh it as above with `plan.sh lines merge` and move its entry from
    "Deferred" to "Will merge". Put its line where it belongs in merge order.
+
+   In an npm repo, if this step or step 4 changes the `merge` lines, or the base has moved since
+   the review, run ecosystems.md **Check the batch** on the new `merge` set before step 3. This
+   isn't a new review: it only checks what will land.
 3. **Merge:**
    - Plan `e2e none`: `bash scripts/plan.sh apply <plan>`, in the background. It merges, one at a
      time and in plan order, only the `merge` PRs still at their reviewed commit. It approves (as
