@@ -23,7 +23,10 @@ packages**, **Check against the repo**, **How to verify**.
   `git -C <clone> merge-tree --write-tree <head-A> <head-B>` for each pair of PRs that touch the
   same manifest or lockfile. For each conflict, merge the PR that changes more dependencies (a
   grouped PR before a single bump) and defer the other until it's rebased. Conflicts that only
-  appear after several merges show up at apply time, as merges that fail.
+  appear after several merges show up at apply time, as merges that fail. `merge-tree` only finds
+  text conflicts. A lockfile can merge cleanly and still be broken, because each PR resolved its
+  lockfile against its own base. Check the combined result as your ecosystem section says (npm:
+  **Check the batch**).
 - **A PR with an "Add missing document markings" commit** was pushed to by the shared header
   action (`cmu-sei/Crucible-Github-Actions` `actions/header`), which adds license headers to files
   that lack them. Dependabot then treats the PR as edited by someone else and refuses
@@ -69,6 +72,20 @@ by the `workflow_dispatch` `client.yml`, so no PR check exercises an `nswag` bum
 client on the PR head as `client.yml` does. Local check: in a worktree of the PR head, `npm ci`, then `npm test -- --watch=false`. The
 `test` builder in `angular.json` decides Karma or Vitest; Karma needs `CHROME_BIN` pointed at a
 Playwright Chromium under `~/.cache/ms-playwright`.
+
+**Check the batch.** Do this when the plan merges two or more PRs that change `package-lock.json`,
+or any such PR whose head is behind the base. In that case no PR's CI ran on what will land.
+1. Before applying, make a worktree of the base branch.
+2. Fetch each of those PRs' `pull/N/head` and merge it in plan order with
+   `git merge --no-edit FETCH_HEAD`.
+3. Run `npm ci` and the repo's build.
+
+If `npm ci` fails with `Missing: <pkg>@<version> from lock file`, or `npm ls` reports invalid
+packages, the merged lockfile is inconsistent:
+- Find the PR whose lockfile drops that entry.
+- Keep the other PRs as `merge` lines, and make that one a `defer` line ("rebase after the batch
+  merges").
+- Once the batch has merged, comment `@dependabot rebase` on it.
 
 ## NuGet (.NET APIs, crucible-common-dotnet)
 
