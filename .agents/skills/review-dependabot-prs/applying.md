@@ -41,7 +41,7 @@ Applying doesn't do that review; it's a new run of the skill.
      user whether to isolate the culprit.
 4. **Deferred PRs waiting on a merge:** once the merge a `defer` PR was waiting for has landed,
    rebase it (or wait for Dependabot to), refresh it and move its entry as in step 2, then run
-   `check` and step 3 again. With `e2e local`, PRs refreshed after the batch ran go into the next
+   `check`, the npm batch check that step 2 describes, and step 3 again. With `e2e local`, PRs refreshed after the batch ran go into the next
    batch's local run, not a run of their own.
 5. **Re-inventory:** merges make Dependabot regroup, opening new PRs and closing or rebasing
    others. New PRs, and skipped ones that changed, need their own review into a new plan.

@@ -23,7 +23,8 @@ packages**, **Check against the repo**, **How to verify**.
   `git -C <clone> merge-tree --write-tree <head-A> <head-B>` for each pair of PRs that touch the
   same manifest or lockfile. For each conflict, merge the PR that changes more dependencies (a
   grouped PR before a single bump) and defer the other until it's rebased. Conflicts that only
-  appear after several merges show up at apply time, as merges that fail. `merge-tree` only finds
+  appear after several merges show up in npm's batch check, and otherwise at apply time as merges
+  that fail. `merge-tree` only finds
   text conflicts. A lockfile can merge cleanly and still be broken, because each PR resolved its
   lockfile against its own base. Check the combined result as your ecosystem section says (npm:
   **Check the batch**).
@@ -82,15 +83,18 @@ ran on what will land.
    `git merge --no-edit FETCH_HEAD`. If a merge stops on a text conflict, run `git merge --abort`
    and defer that PR ("rebase after the batch merges").
 3. In the folder that holds the lockfile, run `npm ci`, `npm ls` and the repo's build.
+4. Remove the worktree: `git -C <clone> worktree remove --force /tmp/<repo>-batch`.
 
-If `npm ci` fails with `Missing: <pkg>@<version> from lock file`, or `npm ls` reports invalid
-packages, the merged lockfile is inconsistent:
-- Defer the PR that causes it. That's the one whose lockfile drops or changes the named entry. If
-  none does on its own, it's the first PR in plan order after which `npm ci` fails.
+The merged lockfile is inconsistent if `npm ci` fails with `Missing: <pkg>@<version> from lock
+file`, or if `npm ls` reports invalid packages that it doesn't report on the base. In that case:
+- Defer the PR that causes it. That's the one whose lockfile lacks the named entry when compared
+  with the current base, usually because its head is stale. It isn't the PR that bumps that
+  package on purpose. If no single PR is to blame, defer the first PR in plan order after which
+  `npm ci` fails.
 - Check the remaining `merge` lines again, from step 1.
-- Once the rest have merged, comment `@dependabot rebase` on the deferred PR, or right away if no
-  other PR is merging. If Dependabot refuses it, use `@dependabot recreate` (see "All
-  ecosystems").
+- At apply time, comment `@dependabot rebase` on the deferred PR once the rest have merged, or
+  right away if no other PR is merging. If Dependabot refuses it, use `@dependabot recreate` (see
+  "All ecosystems").
 
 ## NuGet (.NET APIs, crucible-common-dotnet)
 
