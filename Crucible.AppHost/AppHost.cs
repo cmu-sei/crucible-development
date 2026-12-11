@@ -1522,7 +1522,7 @@ public static partial class BuilderExtensions
     }
 
     /// <summary>
-    /// RangerAI (https://github.com/cmu-sei/rangerai): Chronicle and Scenario Builder, each a .NET API
+    /// RangerAI (https://github.com/cmu-sei/rangerai): Chronicle and Mission Control, each a .NET API
     /// with an Angular UI. Each API uses its own storage configuration (currently SQLite).
     /// The APIs target net11.0. Launch:RangerAIKeycloak enables sign-in through the crucible realm.
     /// </summary>
@@ -1535,18 +1535,18 @@ public static partial class BuilderExtensions
 
         var rangerSrc = "/mnt/data/crucible/rangerai/src";
 
-        // The UIs' proxy.conf.json files hard-code the API ports (Chronicle :5285, Scenario Builder
-        // :5280), so those stay. Scenario Builder's UI defaults to :4310, which Caster UI already
-        // uses here, so it runs on :4330 and both APIs' app switcher entries (Apps:0) point there.
-        const int scenarioBuilderUiPort = 4330;
-        var scenarioBuilderUiUrl = $"http://localhost:{scenarioBuilderUiPort}";
+        // The UIs' dev proxies default to the API ports (Chronicle :5285, Mission Control :5280),
+        // so those stay. Mission Control's UI defaults to :4310, which Caster UI already uses
+        // here, so it runs on :4330 and both APIs' app switcher entries (Apps:0) point there.
+        const int missionControlUiPort = 4330;
+        var missionControlUiUrl = $"http://localhost:{missionControlUiPort}";
 
         // The repo has no launchSettings.json, so the endpoints and environment are set here.
         var chronicleApi = builder.AddDotnetProject("chronicle-api", $"{rangerSrc}/chronicle/Chronicle.Api/Chronicle.Api.csproj")
             .WithTags("rangerai", "api")
             .WithHttpEndpoint(port: 5285, isProxied: false)
             .WithEnvironment("ASPNETCORE_ENVIRONMENT", "Development")
-            .WithEnvironment("Apps__0__Url", scenarioBuilderUiUrl)
+            .WithEnvironment("Apps__0__Url", missionControlUiUrl)
             .WithHttpHealthCheck("/health")
             .WithUrl("/swagger", "Chronicle Swagger UI");
 
@@ -1555,44 +1555,44 @@ public static partial class BuilderExtensions
             .WithUrlForEndpoint("http", url => url.DisplayText = "Chronicle UI")
             .WaitFor(chronicleApi);
 
-        var scenarioBuilderApi = builder.AddDotnetProject("scenario-builder-api", $"{rangerSrc}/scenario-builder/api/ScenarioBuilder.Api/ScenarioBuilder.Api.csproj")
+        var missionControlApi = builder.AddDotnetProject("mission-control-api", $"{rangerSrc}/mission-control/api/MissionControl.Api/MissionControl.Api.csproj")
             .WithTags("rangerai", "api")
-            .WithUrl("/swagger", "Scenario Builder Swagger UI")
+            .WithUrl("/swagger", "Mission Control Swagger UI")
             .WithHttpEndpoint(port: 5280, isProxied: false)
             .WithEnvironment("ASPNETCORE_ENVIRONMENT", "Development")
-            .WithEnvironment("Apps__0__Url", scenarioBuilderUiUrl)
+            .WithEnvironment("Apps__0__Url", missionControlUiUrl)
             .WithHttpHealthCheck("/api/version");
 
         // Both prestart and prebuild bundle the agent using its locked development dependencies.
-        var scenarioBuilderAgentInstall = builder.AddExecutable("scenario-builder-agent-install", "npm",
-            $"{rangerSrc}/scenario-builder/agent", "ci", "--include=dev")
+        var missionControlAgentInstall = builder.AddExecutable("mission-control-agent-install", "npm",
+            $"{rangerSrc}/mission-control/agent", "ci", "--include=dev")
             .WithTags("rangerai", "tooling");
 
-        var scenarioBuilderUi = builder.AddRangerUI("scenario-builder-ui", $"{rangerSrc}/scenario-builder/ui", scenarioBuilderUiPort, uiMode)
-            .WithUrlForEndpoint("http", url => url.DisplayText = "Scenario Builder UI")
-            .WaitForCompletion(scenarioBuilderAgentInstall)
-            .WaitFor(scenarioBuilderApi);
+        var missionControlUi = builder.AddRangerUI("mission-control-ui", $"{rangerSrc}/mission-control/ui", missionControlUiPort, uiMode)
+            .WithUrlForEndpoint("http", url => url.DisplayText = "Mission Control UI")
+            .WaitForCompletion(missionControlAgentInstall)
+            .WaitFor(missionControlApi);
 
         if (options.RangerAIKeycloak)
         {
             ConfigureRangerAIKeycloak(chronicleApi, keycloak, "chronicle");
-            ConfigureRangerAIKeycloak(scenarioBuilderApi, keycloak, "scenario-builder");
-            scenarioBuilderApi
-                .WithEnvironment("Admins__0", "admin")
+            ConfigureRangerAIKeycloak(missionControlApi, keycloak, "mission-control");
+            // Administrators come from the realm's Administrator role (admin/admin has it).
+            missionControlApi
                 // Development service account in crucible-realm.json, used when publishing a scenario.
-                .WithEnvironment("Chronicle__Token__ClientId", "scenario-builder.service")
+                .WithEnvironment("Chronicle__Token__ClientId", "mission-control.service")
                 .WithEnvironment("Chronicle__Token__ClientSecret", "f1d58ac0e58a3ab290d22ecd064a54dd");
             chronicleUi.WaitFor(keycloak);
-            scenarioBuilderUi.WaitFor(keycloak);
+            missionControlUi.WaitFor(keycloak);
         }
 
         if (!IsEnabled(rangerMode))
         {
             chronicleApi.WithExplicitStart();
             chronicleUi.WithExplicitStart();
-            scenarioBuilderApi.WithExplicitStart();
-            scenarioBuilderAgentInstall.WithExplicitStart();
-            scenarioBuilderUi.WithExplicitStart();
+            missionControlApi.WithExplicitStart();
+            missionControlAgentInstall.WithExplicitStart();
+            missionControlUi.WithExplicitStart();
         }
     }
 
