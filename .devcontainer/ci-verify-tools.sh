@@ -58,57 +58,57 @@ check phpcs      phpcs --version
 check phpcbf     phpcbf --version
 check pyyaml     python3 -c 'import yaml; print(yaml.__version__)'
 
-if [ "$fail" -ne 0 ]; then
-  echo
-  echo "One or more tool checks failed."
-  exit 1
-fi
-
 # The tool checks above stay offline and never contact a server. These exercise
 # the docker-in-docker daemon: dockerd answers, a container runs, and a published
 # port reaches it (containerd and the iptables backend the feature picks at
-# container start). The image is on MCR, which has no anonymous pull rate limit,
-# and is multi-arch.
+# container start). They run even when a tool check failed, so one CI run reports
+# both. The image is on MCR, which has no anonymous pull rate limit, and is
+# multi-arch. Every Docker and curl call is bounded, so a hung daemon or dropped
+# traffic fails the check instead of stalling the job.
 echo
 echo "Verifying the Docker daemon..."
-daemon_ready=0
-for _ in $(seq 1 30); do
-  if docker info >/dev/null 2>&1; then
-    daemon_ready=1
-    break
-  fi
-  sleep 1
-done
-if [ "$daemon_ready" -ne 1 ]; then
-  echo "  FAIL  dockerd      (docker info did not succeed within 30s)"
-  docker info 2>&1 | tail -n 5 || true
-  exit 1
-fi
-printf '  ok    %-12s %s\n' dockerd "$(docker info --format '{{.ServerVersion}} {{.Driver}} cgroup v{{.CgroupVersion}}')"
+docker_check() {
+  local deadline=$((SECONDS + 30))
+  until timeout 5 docker info >/dev/null 2>&1; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "  FAIL  dockerd      (docker info did not succeed within 30s)"
+      timeout 5 docker info 2>&1 | tail -n 5 || true
+      return 1
+    fi
+    sleep 1
+  done
+  printf '  ok    %-12s %s\n' dockerd \
+    "$(timeout 5 docker info --format '{{.ServerVersion}} {{.Driver}} cgroup v{{.CgroupVersion}}')"
 
-probe_image=mcr.microsoft.com/azurelinux/busybox:1.36
-probe_name=ci-verify-docker-probe
-probe_port=18080
-docker rm -f "$probe_name" >/dev/null 2>&1 || true
-if ! docker run -d --rm --name "$probe_name" -p "127.0.0.1:${probe_port}:8080" "$probe_image" \
-  sh -c 'mkdir -p /w && echo ok > /w/index.html && exec httpd -f -p 8080 -h /w' >/dev/null; then
-  echo "  FAIL  container    (docker run $probe_image)"
-  exit 1
-fi
-port_ok=0
-for _ in $(seq 1 15); do
-  if [ "$(curl -fsS "http://127.0.0.1:${probe_port}/" 2>/dev/null)" = "ok" ]; then
-    port_ok=1
-    break
+  local image=mcr.microsoft.com/azurelinux/busybox:1.36
+  # Unique name and a Docker-assigned host port, so the probe can't collide with
+  # a developer's containers or another run of this script.
+  probe="ci-verify-docker-probe-$$"
+  trap 'docker rm -f "$probe" >/dev/null 2>&1 || true' EXIT
+  if ! timeout 180 docker run -d --name "$probe" -p 127.0.0.1::8080 "$image" \
+    sh -c 'mkdir -p /w && echo ok > /w/index.html && exec httpd -f -p 8080 -h /w' >/dev/null; then
+    echo "  FAIL  container    (docker run $image)"
+    return 1
   fi
-  sleep 1
-done
-docker rm -f "$probe_name" >/dev/null 2>&1 || true
-if [ "$port_ok" -ne 1 ]; then
-  echo "  FAIL  published-port (no response on 127.0.0.1:${probe_port} within 15s)"
-  exit 1
-fi
-printf '  ok    %-12s %s\n' container "ran $probe_image, published port answered"
+  local port
+  port=$(timeout 5 docker port "$probe" 8080/tcp | head -n1 | sed 's/.*://')
+  deadline=$((SECONDS + 15))
+  until [ "$(curl -fsS --connect-timeout 2 --max-time 3 "http://127.0.0.1:${port}/" 2>/dev/null)" = "ok" ]; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "  FAIL  published-port (no response on 127.0.0.1:${port:-?} within 15s)"
+      timeout 5 docker inspect -f 'container state: {{.State.Status}} exit={{.State.ExitCode}}' "$probe" 2>&1 || true
+      timeout 5 docker logs "$probe" 2>&1 | tail -n 20 || true
+      return 1
+    fi
+    sleep 1
+  done
+  printf '  ok    %-12s %s\n' container "ran $image, published port answered"
+}
+docker_check || fail=1
 
 echo
+if [ "$fail" -ne 0 ]; then
+  echo "One or more checks failed."
+  exit 1
+fi
 echo "All tool and daemon checks passed."
