@@ -86,19 +86,21 @@ ran on what will land.
    check that matters. `npm ls --package-lock-only` doesn't catch a lockfile that's missing an
    entry.
 
-If `npm ci` fails, run it on the base as well (reset the worktree as below). If the base fails the
-same way, the cause is the environment (network, engines) and not the batch. If only the merged
-tree fails, for example with `Missing: <pkg>@<version> from lock file`, the merged lockfile is
-inconsistent. Work out the cause in the worktree before removing it:
-- Defer the PR that causes it. That's the one whose lockfile lacks the named entry when compared
-  with the current base, usually because its head is stale. It isn't the PR that bumps that
-  package on purpose. If no single PR is to blame, reset the worktree to the base
-  (`git reset --hard FETCH_HEAD` after fetching the base again) and redo the merges one at a time
-  with `npm ci` after each. Defer the first PR after which it fails.
-- Check the remaining `merge` lines again, from step 1.
-- At apply time, comment `@dependabot rebase` on the deferred PR once the rest have merged, or
-  right away if no other PR is merging. If Dependabot refuses it, use `@dependabot recreate` (see
-  "All ecosystems").
+If `npm ci` fails, run it on the base as well (reset the worktree as below).
+- **The base fails too:** the batch is still unchecked. Don't write the `merge` lines for these
+  PRs. A network or engines error is something to fix and then rerun. A `Missing:` error means
+  the base's own lockfile is broken: report it, because it needs its own fix PR first.
+- **Only the merged tree fails,** for example with `Missing: <pkg>@<version> from lock file`: the
+  merged lockfile is inconsistent. Work out the cause in the worktree before removing it:
+  - Defer the PR that causes it. That's the one whose lockfile lacks the named entry when compared
+    with the current base, usually because its head is stale. It isn't the PR that bumps that
+    package on purpose. If no single PR is to blame, reset the worktree to the base
+    (`git reset --hard FETCH_HEAD` after fetching the base again) and redo the merges one at a time
+    with `npm ci` after each. Defer the first PR after which it fails.
+  - Check the remaining `merge` lines again, from step 1.
+  - At apply time, comment `@dependabot rebase` on the deferred PR once the rest have merged, or
+    right away if no other PR is merging. If Dependabot refuses it, use `@dependabot recreate` (see
+    "All ecosystems").
 
 When you're done, and before any re-check from step 1, remove the worktree:
 `git -C <clone> worktree remove --force /tmp/<repo>-batch`.
