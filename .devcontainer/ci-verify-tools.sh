@@ -61,12 +61,19 @@ check pyyaml     python3 -c 'import yaml; print(yaml.__version__)'
 # The tool checks above stay offline and never contact a server. These exercise
 # the docker-in-docker daemon: dockerd answers, a container runs, and a published
 # port reaches it (containerd and the iptables backend the feature picks at
-# container start). They run even when a tool check failed, so one CI run reports
+# container start). The probe publishes on this container's own non-loopback
+# address, not 127.0.0.1: Docker's nat OUTPUT rule skips 127.0.0.0/8, so only a
+# non-loopback address goes through iptables DNAT rather than the userland
+# docker-proxy. They run even when a tool check failed, so one CI run reports
 # both. The image is on MCR, which has no anonymous pull rate limit, and is
 # multi-arch. Every Docker and curl call is bounded, so a hung daemon or dropped
 # traffic fails the check instead of stalling the job.
 echo
 echo "Verifying the Docker daemon..."
+probe_diagnostics() {
+  timeout 5 docker inspect -f 'container state: {{.State.Status}} exit={{.State.ExitCode}}' "$probe" 2>&1 || true
+  timeout 5 docker logs "$probe" 2>&1 | tail -n 20 || true
+}
 docker_check() {
   local deadline=$((SECONDS + 30))
   until timeout 5 docker info >/dev/null 2>&1; do
@@ -80,29 +87,37 @@ docker_check() {
   printf '  ok    %-12s %s\n' dockerd \
     "$(timeout 5 docker info --format '{{.ServerVersion}} {{.Driver}} cgroup v{{.CgroupVersion}}')"
 
-  local image=mcr.microsoft.com/azurelinux/busybox:1.36
+  local image=mcr.microsoft.com/azurelinux/busybox:1.36 addr port
+  addr=$(hostname -I | awk '{print $1}')
+  if [ -z "$addr" ]; then
+    echo "  FAIL  published-port (no non-loopback address from hostname -I)"
+    return 1
+  fi
   # Unique name and a Docker-assigned host port, so the probe can't collide with
   # a developer's containers or another run of this script.
   probe="ci-verify-docker-probe-$$"
-  trap 'docker rm -f "$probe" >/dev/null 2>&1 || true' EXIT
-  if ! timeout 180 docker run -d --name "$probe" -p 127.0.0.1::8080 "$image" \
+  trap 'timeout 15 docker rm -f "$probe" >/dev/null 2>&1 || true' EXIT
+  if ! timeout 180 docker run -d --name "$probe" -p "${addr}::8080" "$image" \
     sh -c 'mkdir -p /w && echo ok > /w/index.html && exec httpd -f -p 8080 -h /w' >/dev/null; then
     echo "  FAIL  container    (docker run $image)"
     return 1
   fi
-  local port
-  port=$(timeout 5 docker port "$probe" 8080/tcp | head -n1 | sed 's/.*://')
+  if ! port=$(timeout 5 docker port "$probe" 8080/tcp | head -n1 | sed 's/.*://') \
+    || ! [[ $port =~ ^[0-9]+$ ]]; then
+    echo "  FAIL  published-port (docker port gave no host port: '${port:-}')"
+    probe_diagnostics
+    return 1
+  fi
   deadline=$((SECONDS + 15))
-  until [ "$(curl -fsS --connect-timeout 2 --max-time 3 "http://127.0.0.1:${port}/" 2>/dev/null)" = "ok" ]; do
+  until [ "$(curl -fsS --connect-timeout 2 --max-time 3 "http://${addr}:${port}/" 2>/dev/null)" = "ok" ]; do
     if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "  FAIL  published-port (no response on 127.0.0.1:${port:-?} within 15s)"
-      timeout 5 docker inspect -f 'container state: {{.State.Status}} exit={{.State.ExitCode}}' "$probe" 2>&1 || true
-      timeout 5 docker logs "$probe" 2>&1 | tail -n 20 || true
+      echo "  FAIL  published-port (no response on ${addr}:${port} within 15s)"
+      probe_diagnostics
       return 1
     fi
     sleep 1
   done
-  printf '  ok    %-12s %s\n' container "ran $image, published port answered"
+  printf '  ok    %-12s %s\n' container "ran $image, published port answered on ${addr}"
 }
 docker_check || fail=1
 
