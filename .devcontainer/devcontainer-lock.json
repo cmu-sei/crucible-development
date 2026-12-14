@@ -14,9 +14,9 @@
       "integrity": "sha256:520038ed1b088bc9ccec4db7637685b36ee32cad185a5d2be451b75508a7896b"
     },
     "ghcr.io/cmu-sei/devcontainer-features/codex:1.1": {
-      "version": "1.1.1",
-      "resolved": "ghcr.io/cmu-sei/devcontainer-features/codex@sha256:a8d1a648b31c21412d8dba629364b753f16abbaeb12d8f6ac4b126782ed01b1c",
-      "integrity": "sha256:a8d1a648b31c21412d8dba629364b753f16abbaeb12d8f6ac4b126782ed01b1c"
+      "version": "1.1.2",
+      "resolved": "ghcr.io/cmu-sei/devcontainer-features/codex@sha256:8d447ef71c67e9af5bba9801015680596f11df0afdad4426f5827ac1567ac5de",
+      "integrity": "sha256:8d447ef71c67e9af5bba9801015680596f11df0afdad4426f5827ac1567ac5de"
     },
     "ghcr.io/cmu-sei/devcontainer-features/herdr:1.1": {
       "version": "1.1.1",
