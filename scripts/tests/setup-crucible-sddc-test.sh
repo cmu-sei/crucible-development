@@ -282,6 +282,16 @@ PATH="$WORK/envbin:$PATH" GOVC_DATASTORE=prodDatastore GOVC_DATASTORE_CLUSTER=pr
 ! grep -q s3cret-pw "$FAKE/argv" || fail "the vCenter password is on a command line"
 pass "vc_write refuses when its govc arguments aren't the object it checked, and govc ignores environment defaults"
 
+# the recording curl saves its command line and stdin, and answers like Keycloak and the APIs do
+printf '#!/usr/bin/env bash\ntr "\\\\0" " " < /proc/$$/cmdline >> "$FAKE/argv"; cat >> "$FAKE/stdin"\nprintf "{\\"access_token\\":\\"t\\"}"; [[ " $* " == *" -w "* ]] && printf "\\n200"; exit 0\n' > "$WORK/envbin/curl"; chmod +x "$WORK/envbin/curl"
+rm -f "$FAKE/argv" "$FAKE/stdin"
+out=$(PATH="$WORK/envbin:$PATH" run 'KEYCLOAK_PASSWORD=kc-s3cret-pw; kc_token topomojo.api openid; TOKEN=bearer-s3cret; api GET http://api/x; echo "code=$API_CODE"')
+[[ "$out" == *t*"code=200"* ]] || fail "kc_token or api lost curl's answer: $out"
+! grep -qE 'kc-s3cret-pw|bearer-s3cret' "$FAKE/argv" || fail "a Keycloak password or bearer token is on a command line: $(cat "$FAKE/argv")"
+grep -q kc-s3cret-pw "$FAKE/stdin" && grep -q 'Authorization: Bearer bearer-s3cret' "$FAKE/stdin" || fail "curl didn't get the password and token on stdin"
+pass "the Keycloak password and bearer tokens reach curl on stdin, never a command line"
+
+
 out=$(SDDC_DS_DIR=other/crucible-dev-xyz run 'check_sandbox_overrides; echo "fails=$FAILS"'); [[ "$out" == *"SDDC_DS_DIR is overridden"* && "$out" == *"fails=0"* ]] || fail "no warning for an overridden SDDC_DS_DIR: $out"
 out=$(POOL=SDDC-Datacenter/Cluster-1/CMU-Testing run 'check_sandbox_overrides'); [[ -z "$out" ]] || fail "warned with the defaults: $out"
 pass "preflight warns when the sandbox location is overridden"

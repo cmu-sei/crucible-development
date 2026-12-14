@@ -287,31 +287,35 @@ vc_read() { # read-only govc; skipped in dry-run
 # ------------------------------------------------------------
 # Keycloak / local API helpers
 # ------------------------------------------------------------
+# kc_token <client> <scope>: prints an access token. The password goes to curl on stdin (printf is a builtin), so
+# process listings never show it.
+kc_token() {
+    printf '%s' "$KEYCLOAK_PASSWORD" | curl -sk -m 20 -d grant_type=password -d "client_id=$1" \
+        -d "username=$KEYCLOAK_USER" --data-urlencode password@- \
+        -d "scope=$2" "$KEYCLOAK_URL/realms/crucible/protocol/openid-connect/token" \
+        | jq -r '.access_token // empty'
+}
+
 get_token() {
     [[ -n "$TOKEN" ]] && return 0
-    TOKEN=$(curl -sk -m 20 -d grant_type=password -d client_id=player.vm.admin \
-        -d "username=$KEYCLOAK_USER" --data-urlencode "password=$KEYCLOAK_PASSWORD" \
-        -d "scope=openid player player-vm" "$KEYCLOAK_URL/realms/crucible/protocol/openid-connect/token" \
-        | jq -r '.access_token // empty') || true
+    TOKEN=$(kc_token player.vm.admin "openid player player-vm") || true
     [[ -n "$TOKEN" ]] || die "could not get a Keycloak token for '$KEYCLOAK_USER' (is Keycloak up at $KEYCLOAK_URL?)"
 }
 
 # TopoMojo accepts only tokens for its own audience, so it gets one from its own public client.
 try_topo_token() {
     [[ -n "$TOPO_TOKEN" ]] && return 0
-    TOPO_TOKEN=$(curl -sk -m 20 -d grant_type=password -d client_id=topomojo.api \
-        -d "username=$KEYCLOAK_USER" --data-urlencode "password=$KEYCLOAK_PASSWORD" \
-        -d "scope=openid topomojo" "$KEYCLOAK_URL/realms/crucible/protocol/openid-connect/token" \
-        | jq -r '.access_token // empty') || true
+    TOPO_TOKEN=$(kc_token topomojo.api "openid topomojo") || true
     [[ -n "$TOPO_TOKEN" ]]
 }
 get_topo_token() { try_topo_token || die "could not get a TopoMojo token for '$KEYCLOAK_USER' (is Keycloak up at $KEYCLOAK_URL?)"; }
 
 api() { # api <method> <url> [json body]; sets API_CODE and API_BODY
     local method="$1" url="$2" body="${3:-}" out
-    local args=(-sk -m 40 -X "$method" -H "Authorization: Bearer $TOKEN" -w $'\n%{http_code}')
+    # the bearer header goes to curl on stdin, so process listings never show the token
+    local args=(-sk -m 40 -X "$method" -H @- -w $'\n%{http_code}')
     [[ -n "$body" ]] && args+=(-H 'Content-Type: application/json' -d "$body")
-    out=$(curl "${args[@]}" "$url" 2>/dev/null) || out=$'\n000'
+    out=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl "${args[@]}" "$url" 2>/dev/null) || out=$'\n000'
     API_CODE="${out##*$'\n'}"
     API_BODY="${out%$'\n'*}"
 }
