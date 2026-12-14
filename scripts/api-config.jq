@@ -49,6 +49,11 @@ def launched($launch; $env; $names):
 | if $mode == "status" then
     if ($api | get_ci("Enabled")) == true then ($api | get_ci("Profile"))
     else "disabled in local settings" end
+  elif $mode == "profiles" then
+    # The local default and per-app profiles, for scripts that check which profile an app will load.
+    {profile: ($api | get_ci("Profile") // ""),
+     apps: (apps | map(.app as $app | {key: $app, value: ($api | get_ci("Apps") | get_ci($app) | get_ci("Profile") // "")})
+       | from_entries)}
   elif $profile == "remove" then
     {required: [], settings:
       ($settings | set_ci("Launch";

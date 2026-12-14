@@ -383,11 +383,17 @@ check_sandbox_overrides() {
 }
 
 check_selected_profile() {
-    local app prof default
+    local app prof default profiles
     [[ -f "$SETTINGS_FILE" ]] || { warn "appsettings.Development.json not found"; return; }
-    default=$(jq -r '.Launch.ApiConfig.Profile // ""' "$SETTINGS_FILE" 2>/dev/null || true)
+    # api-config.jq reads the file as the AppHost does: comments, trailing commas and keys in any case.
+    # Read through files, not arguments, so a secret in the settings never reaches a process listing.
+    profiles=$(jq -n --arg mode profiles --arg profile "" --arg local_file "$SETTINGS_FILE" \
+        --rawfile local_text "$SETTINGS_FILE" --rawfile base_text /dev/null \
+        -f "$SCRIPT_DIR/api-config.jq" 2>/dev/null) \
+        || { warn "could not parse appsettings.Development.json; check its JSON"; return; }
+    default=$(jq -r '.profile' <<< "$profiles")
     for app in player-vm-api topomojo caster-api; do
-        prof=$(jq -r --arg a "$app" '.Launch.ApiConfig.Apps[$a].Profile // empty' "$SETTINGS_FILE" 2>/dev/null || true)
+        prof=$(jq -r --arg a "$app" '.apps[$a] // ""' <<< "$profiles")
         if [[ -z "$prof" ]]; then
             [[ "$default" == "$ENV_NAME" ]] && ok "$app uses profile '$ENV_NAME' (default)" \
                 || warn "$app has no per-app profile (default is '${default:-none}'); set ApiConfig.Apps.\"$app\".Profile to \"$ENV_NAME\" in appsettings.Development.json, then restart the AppHost"

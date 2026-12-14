@@ -298,6 +298,14 @@ out=$(run "VIEW_ID=v1; api() { API_CODE=200; API_BODY='[{\"id\":\"b\",\"name\":\
 [[ "$out" == *TEAM=a* ]] || fail "ensure_team didn't pick the Admin team: $out"
 pass "VMs register only to the view's Admin team"
 
+printf '{ /* note */ "launch": {"apiconfig": {"Profile": "t", "Apps": {"TopoMojo": {"profile": "other"},},},}, }\n' > "$WORK/settings.json"
+out=$(run 'SETTINGS_FILE="$WORK/settings.json"; check_selected_profile')
+[[ "$out" == *"player-vm-api uses profile 't' (default)"* && "$out" == *"topomojo uses profile 'other'"* && "$out" == *"caster-api uses profile 't' (default)"* ]] \
+    || fail "preflight misread JSONC settings with keys in another case: $out"
+printf '{ "Launch": \n' > "$WORK/settings.json"
+out=$(run 'SETTINGS_FILE="$WORK/settings.json"; check_selected_profile')
+[[ "$out" == *"could not parse appsettings.Development.json"* && "$out" != *"no per-app profile"* ]] || fail "preflight gave profile advice for unreadable settings: $out"
+pass "preflight reads the AppHost settings as the AppHost does: comments, trailing commas, keys in any case"
 
 out=$(SDDC_DS_DIR=other/crucible-dev-xyz run 'check_sandbox_overrides; echo "fails=$FAILS"'); [[ "$out" == *"SDDC_DS_DIR is overridden"* && "$out" == *"fails=0"* ]] || fail "no warning for an overridden SDDC_DS_DIR: $out"
 out=$(POOL=SDDC-Datacenter/Cluster-1/CMU-Testing run 'check_sandbox_overrides'); [[ -z "$out" ]] || fail "warned with the defaults: $out"
