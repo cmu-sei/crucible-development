@@ -203,7 +203,7 @@ vCenter, datastore or `SDDC_DEV_ID`, and destroys a VM only when its UUID matche
 and all its disks are in its own folder.
 
 Setup also adds a TopoMojo workspace, `crucible-test-<id> SDDC lab (<profile>)`, that links a
-stock template, `crucible-test-<id>-tinycore-topomojo`, and a Player view,
+stock template, `crucible-test-<id>-tinycore-topomojo-<profile>`, and a Player view,
 `SDDC Console Test (<id>, <profile>)`. The template boots the TinyCore ISO with
 no disk and no network, so launching the workspace deploys one VM into the sandbox pool
 without needing TopoMojo's NSX settings. Use the workspace id that `status` prints for a

@@ -251,6 +251,12 @@ reset_fake; state "$S"; vm crucible-test-xyz-a u1 home1
 YES=0 run 'is_tty() { false; }; DRY_RUN=1; cmd_clean' < /dev/null > "$WORK/out" || fail "--dry-run asked or refused: $(cat "$WORK/out")"
 pass "without a terminal clean refuses unless --yes; --dry-run never asks"
 
+reset_fake; state "$S"; vm crucible-test-xyz-a u1 home1; ds_file crucible-dev-xyz/caster/iso/x.iso
+run 'DRY_RUN=1; api_write() { printf "  dry   %s %s\n" "$1" "$2"; API_CODE=200; API_BODY="{}"; }; cmd_clean' > "$WORK/out" || fail "clean --dry-run failed: $(cat "$WORK/out")"
+grep -q 'dry   govc vm.destroy' "$WORK/out" && grep -q 'dry   govc datastore.rm' "$WORK/out" || fail "clean --dry-run did not list its writes: $(cat "$WORK/out")"
+! grep -qE 'ok +(destroyed|removed)' "$WORK/out" || fail "clean --dry-run reported a removal it did not make: $(cat "$WORK/out")"
+pass "clean --dry-run lists its writes and doesn't report them as done"
+
 mkdir -p "$WORK/repo/Crucible.AppHost/resources/api/config/local/t"
 out=$(YES=0 run 'REPO_ROOT="$WORK/repo"; parse_args clean t --yes; echo "yes=$ASSUME_YES"'); [[ "$out" == *"yes=1"* ]] || fail "--yes was not parsed: $out"
 out=$(YES=0 run 'REPO_ROOT="$WORK/repo"; parse_args clean t; echo "yes=$ASSUME_YES"'); [[ "$out" == *"yes=0"* ]] || fail "yes was assumed without --yes: $out"
@@ -285,11 +291,13 @@ pass "vc_write refuses when its govc arguments aren't the object it checked, and
 # the recording curl saves its command line and stdin, and answers like Keycloak and the APIs do
 printf '#!/usr/bin/env bash\ntr "\\\\0" " " < /proc/$$/cmdline >> "$FAKE/argv"; cat >> "$FAKE/stdin"\nprintf "{\\"access_token\\":\\"t\\"}"; [[ " $* " == *" -w "* ]] && printf "\\n200"; exit 0\n' > "$WORK/envbin/curl"; chmod +x "$WORK/envbin/curl"
 rm -f "$FAKE/argv" "$FAKE/stdin"
-out=$(PATH="$WORK/envbin:$PATH" run 'KEYCLOAK_PASSWORD=kc-s3cret-pw; kc_token topomojo.api openid; TOKEN=bearer-s3cret; api GET http://api/x; echo "code=$API_CODE"')
+out=$(PATH="$WORK/envbin:$PATH" run 'KEYCLOAK_USER=dev+sddc@example.org; KEYCLOAK_PASSWORD=kc-s3cret-pw; kc_token topomojo.api openid; TOKEN=bearer-s3cret; api GET http://api/x; echo "code=$API_CODE"')
 [[ "$out" == *t*"code=200"* ]] || fail "kc_token or api lost curl's answer: $out"
 ! grep -qE 'kc-s3cret-pw|bearer-s3cret' "$FAKE/argv" || fail "a Keycloak password or bearer token is on a command line: $(cat "$FAKE/argv")"
 grep -q kc-s3cret-pw "$FAKE/stdin" && grep -q 'Authorization: Bearer bearer-s3cret' "$FAKE/stdin" || fail "curl didn't get the password and token on stdin"
-pass "the Keycloak password and bearer tokens reach curl on stdin, never a command line"
+grep -q -- '--data-urlencode username=dev+sddc@example.org' "$FAKE/argv" && ! grep -qE -- '(^| )-d (username|client_id|scope)=' "$FAKE/argv" \
+    || fail "the Keycloak form fields are not all URL-encoded: $(cat "$FAKE/argv")"
+pass "the Keycloak password and bearer tokens reach curl on stdin, never a command line, and every form field is URL-encoded"
 
 teams='[{"id":"b","name":"Blue"},{"id":"r","name":"Red"}]'
 out=$(run "VIEW_ID=v1; api() { API_CODE=200; API_BODY='$teams'; }; ensure_team; echo TEAM=\$TEAM_ID") || true
@@ -298,7 +306,7 @@ out=$(run "VIEW_ID=v1; api() { API_CODE=200; API_BODY='[{\"id\":\"b\",\"name\":\
 [[ "$out" == *TEAM=a* ]] || fail "ensure_team didn't pick the Admin team: $out"
 pass "VMs register only to the view's Admin team"
 
-printf '{ /* note */ "launch": {"apiconfig": {"Profile": "t", "Apps": {"TopoMojo": {"profile": "other"},},},}, }\n' > "$WORK/settings.json"
+printf '{ /* note */ "launch": {"apiconfig": {"enabled": true, "Profile": "t", "Apps": {"TopoMojo": {"profile": "other"},},},}, }\n' > "$WORK/settings.json"
 out=$(run 'SETTINGS_FILE="$WORK/settings.json"; check_selected_profile')
 [[ "$out" == *"player-vm-api uses profile 't' (default)"* && "$out" == *"topomojo uses profile 'other'"* && "$out" == *"caster-api uses profile 't' (default)"* ]] \
     || fail "preflight misread JSONC settings with keys in another case: $out"
@@ -306,6 +314,17 @@ printf '{ "Launch": \n' > "$WORK/settings.json"
 out=$(run 'SETTINGS_FILE="$WORK/settings.json"; check_selected_profile')
 [[ "$out" == *"could not parse appsettings.Development.json"* && "$out" != *"no per-app profile"* ]] || fail "preflight gave profile advice for unreadable settings: $out"
 pass "preflight reads the AppHost settings as the AppHost does: comments, trailing commas, keys in any case"
+
+for s in '{"Launch": {"ApiConfig": {"Profile": "t"}}}' '{"Launch": {"ApiConfig": {"Enabled": false, "Profile": "t"}}}'; do
+    printf '%s\n' "$s" > "$WORK/settings.json"
+    out=$(run 'SETTINGS_FILE="$WORK/settings.json"; check_selected_profile; echo "fails=$FAILS"')
+    [[ "$out" == *"ApiConfig is disabled"* && "$out" == *"fails=1"* && "$out" != *"uses profile"* ]] || fail "preflight passed a profile the AppHost won't load ($s): $out"
+done
+printf '{"Launch": {"ApiConfig": {"Enabled": "True", "Profile": "t", "Apps": {"topomojo": {"Enabled": "False", "Profile": "t"}}}}}\n' > "$WORK/settings.json"
+out=$(run 'SETTINGS_FILE="$WORK/settings.json"; check_selected_profile')
+[[ "$out" == *"topomojo has ApiConfig.Apps.\"topomojo\".Enabled=false"* && "$out" != *"topomojo uses profile"* && "$out" == *"player-vm-api uses profile 't' (default)"* ]] \
+    || fail "preflight said an app with Enabled=false uses the profile: $out"
+pass "preflight fails when ApiConfig is disabled and warns for an app whose ApiConfig is disabled"
 
 out=$(SDDC_DS_DIR=other/crucible-dev-xyz run 'check_sandbox_overrides; echo "fails=$FAILS"'); [[ "$out" == *"SDDC_DS_DIR is overridden"* && "$out" == *"fails=0"* ]] || fail "no warning for an overridden SDDC_DS_DIR: $out"
 out=$(POOL=SDDC-Datacenter/Cluster-1/CMU-Testing run 'check_sandbox_overrides'); [[ -z "$out" ]] || fail "warned with the defaults: $out"
@@ -320,10 +339,10 @@ TOPO_FAKE='api() { local f="$FAKE/topo-$(sed "s#^$TOPO_API/##; s#[/?=]#_#g" <<< 
 topo_get() { printf '%s\n' "$2" > "$FAKE/topo-$1"; }   # topo_get <path with _> <json>
 reset_topo() { reset_fake; rm -f "$FAKE"/topo-*; }
 ISO='[ds] 00000000-0000-0000-0000-000000000000/TinyCore-15.0.iso'
-LINKED='{"id":"new-template","name":"crucible-test-xyz-tinycore-topomojo-123","description":"d","networks":"","iso":null,"isHidden":false,"guestinfo":null,"replicas":0,"variant":0}'
+LINKED='{"id":"new-template","name":"crucible-test-xyz-tinycore-topomojo-t-123","description":"d","networks":"","iso":null,"isHidden":false,"guestinfo":null,"replicas":0,"variant":0}'
 
 reset_topo; state '{"vcHost":"vc1","dsName":"ds","devId":"xyz","viewId":"x","vms":[],"files":[]}'
-topo_get "api_templates_Term_crucible-test-xyz-tinycore-topomojo" '[{"id":"other","name":"crucible-test-xyz-tinycore-topomojo","isLinked":false,"workspaceId":"someone"}]'
+topo_get "api_templates_Term_crucible-test-xyz-tinycore-topomojo-t" '[{"id":"other","name":"crucible-test-xyz-tinycore-topomojo-t","isLinked":false,"workspaceId":"someone"}]'
 topo_get "api_workspaces_Term_w" '[]'
 topo_get "api_workspace_new-workspace" '{"id":"new-workspace","templates":[]}'
 topo_get "api_template_new-template" "$LINKED"
@@ -332,13 +351,13 @@ grep -q '^api POST /api/template-detail .*"networks":""' "$FAKE/log" || fail "th
 grep -q '^api POST /api/workspace ' "$FAKE/log" || fail "the workspace was not created"
 grep -q '^api POST /api/template {"templateId":"new-template-detail","workspaceId":"new-workspace"}' "$FAKE/log" || fail "the template was not linked into the new workspace: $(cat "$FAKE/log")"
 put=$(grep '^api PUT /api/template ' "$FAKE/log" | sed 's#^api PUT /api/template ##' || true)
-jq -e --arg iso "$ISO" '. == {"id":"new-template","name":"crucible-test-xyz-tinycore-topomojo-123","description":"d","networks":"","iso":$iso,"isHidden":false,"guestinfo":null,"replicas":0,"variant":0}' <<< "$put" > /dev/null \
+jq -e --arg iso "$ISO" '. == {"id":"new-template","name":"crucible-test-xyz-tinycore-topomojo-t-123","description":"d","networks":"","iso":$iso,"isHidden":false,"guestinfo":null,"replicas":0,"variant":0}' <<< "$put" > /dev/null \
     || fail "the linked template's ISO was not set, keeping its other fields: $put"
 jq -e '.topomojo == {"templateId":"new-template-detail","workspaceId":"new-workspace","workspaceRef":"new-workspace"}' "$WORK/state.json" > /dev/null || fail "the new TopoMojo ids were not recorded: $(cat "$WORK/state.json")"
 pass "setup creates a network-less template and a workspace, links them, sets the linked copy's ISO, and records both (an unlinked clone isn't adopted)"
 
 reset_topo; state '{"vcHost":"vc1","dsName":"ds","devId":"xyz","viewId":"x","vms":[],"files":[]}'
-topo_get "api_templates_Term_crucible-test-xyz-tinycore-topomojo" '[{"id":"t1","name":"crucible-test-xyz-tinycore-topomojo","isLinked":false,"workspaceId":null}]'
+topo_get "api_templates_Term_crucible-test-xyz-tinycore-topomojo-t" '[{"id":"t1","name":"crucible-test-xyz-tinycore-topomojo-t","isLinked":false,"workspaceId":null}]'
 topo_get "api_workspaces_Term_w" '[{"id":"w1","name":"w"}]'
 topo_get "api_workspace_w1" '{"id":"w1","templates":[{"id":"l1","parentId":"t1"}]}'
 topo_get "api_template_l1" "$(jq -c --arg iso "$ISO" '.id="l1" | .iso=$iso' <<< "$LINKED")"
@@ -368,13 +387,13 @@ out=$(run "$TOPO_FAKE; DRY_RUN=1; api_write() { printf '  dry   %s %s\n' \"\$1\"
 pass "setup --dry-run lists no ISO change when the link already boots TinyCore"
 
 T='{"vcHost":"vc1","dsName":"ds","devId":"xyz","viewId":"x","vms":[],"files":[],"topomojo":{"templateId":"t1","workspaceId":"w1","workspaceRef":"w1"}}'
-reset_topo; state "$T"; topo_get api_workspace_w1 '{"id":"w1","name":"w"}'; topo_get api_template_t1 '{"id":"t1","name":"crucible-test-xyz-tinycore-topomojo"}'
+reset_topo; state "$T"; topo_get api_workspace_w1 '{"id":"w1","name":"w"}'; topo_get api_template_t1 '{"id":"t1","name":"crucible-test-xyz-tinycore-topomojo-t"}'
 run "$TOPO_FAKE; cmd_clean" > "$WORK/out" || fail "clean failed: $(cat "$WORK/out")"
 [[ "$(grep -E '^api DELETE' "$FAKE/log" | tr '\n' ' ')" == "api DELETE /api/workspace/w1  api DELETE /api/template/t1  " ]] || fail "clean did not delete the workspace, then the template: $(cat "$FAKE/log")"
 [[ ! -f "$WORK/state.json" ]] || fail "state kept after a clean TopoMojo run"
 pass "clean deletes the recorded workspace before the recorded template"
 
-reset_topo; state "$T"; topo_get api_workspace_w1 '{"id":"w1","name":"someone else"}'; topo_get api_template_t1 '{"id":"t1","name":"crucible-test-xyz-tinycore-topomojo"}'
+reset_topo; state "$T"; topo_get api_workspace_w1 '{"id":"w1","name":"someone else"}'; topo_get api_template_t1 '{"id":"t1","name":"crucible-test-xyz-tinycore-topomojo-t"}'
 run "$TOPO_FAKE; cmd_clean" > "$WORK/out" || fail "clean failed on a renamed workspace: $(cat "$WORK/out")"
 ! grep -q '^api DELETE /api/workspace/w1' "$FAKE/log" || fail "deleted a workspace that no longer has its name"
 grep -q "not deleting TopoMojo workspace w1" "$WORK/out" || fail "no warning for a renamed workspace"
@@ -382,7 +401,7 @@ grep -q "not deleting TopoMojo workspace w1" "$WORK/out" || fail "no warning for
 jq -e 'has("topomojo") | not' "$WORK/state.json" 2>/dev/null > /dev/null || [[ ! -f "$WORK/state.json" ]] || fail "kept TopoMojo ids after a renamed workspace: $(cat "$WORK/state.json")"
 pass "clean leaves a renamed workspace and the template it links alone, and forgets both"
 
-reset_topo; state "$T"; topo_get api_workspace_w1 '{"id":"w1","name":"w"}'; topo_get api_template_t1 '{"id":"t1","name":"crucible-test-xyz-tinycore-topomojo"}'
+reset_topo; state "$T"; topo_get api_workspace_w1 '{"id":"w1","name":"w"}'; topo_get api_template_t1 '{"id":"t1","name":"crucible-test-xyz-tinycore-topomojo-t"}'
 if FAKE_WRITE_CODE=500 run "$TOPO_FAKE; cmd_clean" > "$WORK/out"; then fail "clean succeeded although TopoMojo refused the deletes"; fi
 jq -e '.topomojo.templateId == "t1" and .topomojo.workspaceId == "w1"' "$WORK/state.json" > /dev/null || fail "dropped TopoMojo ids it could not delete: $(cat "$WORK/state.json")"
 ! grep -q '^api DELETE /api/template/t1' "$FAKE/log" || fail "tried the template after the workspace delete failed"
@@ -399,7 +418,7 @@ pass "a TopoMojo token failure keeps its ids and still cleans the VMs"
 
 reset_topo; state "$T"; vm crucible-test-xyz-a u1 home1
 out=$(YES=0 run "$TOPO_FAKE; is_tty() { true; }; cmd_clean" <<< "no") || true
-[[ "$out" == *"workspace w (w1)"* && "$out" == *"template crucible-test-xyz-tinycore-topomojo (t1)"* ]] || fail "clean did not list the TopoMojo objects: $out"
+[[ "$out" == *"workspace w (w1)"* && "$out" == *"template crucible-test-xyz-tinycore-topomojo-t (t1)"* ]] || fail "clean did not list the TopoMojo objects: $out"
 ! grep -q '^api DELETE' "$FAKE/log" || fail "deleted TopoMojo objects after the answer no"
 pass "clean lists the TopoMojo workspace and template before asking"
 
@@ -424,9 +443,10 @@ pass "setup --dry-run also refuses a state made on another vCenter"
 
 # ---------------------------------------------------------------- per-developer sandbox
 out=$(run 'echo "$SDDC_DS_DIR|$SDDC_VM_FOLDER|$NAME_TINYCORE|$NAME_TOPO_TEMPLATE|$TOPO_TENANT"')
-[[ "$out" == "crucible-dev-xyz|/SDDC-Datacenter/vm/Workloads/crucible-dev-xyz|crucible-test-xyz-tinycore|crucible-test-xyz-tinycore-topomojo|mojoxyzz" ]] || fail "names not derived from SDDC_DEV_ID: $out"
+[[ "$out" == "crucible-dev-xyz|/SDDC-Datacenter/vm/Workloads/crucible-dev-xyz|crucible-test-xyz-tinycore|crucible-test-xyz-tinycore-topomojo-t|mojoxyzz" ]] || fail "names not derived from SDDC_DEV_ID: $out"
+out=$(run 'ENV_NAME=u; set_sandbox_names; echo "$NAME_TOPO_TEMPLATE"'); [[ "$out" == crucible-test-xyz-tinycore-topomojo-u ]] || fail "the TopoMojo template is shared between profiles: $out"
 out=$(DEV=abc run 'echo "$TOPO_TENANT"'); [[ "$out" == mojozgzhzi ]] || fail "hex letters in the id were not escaped out of the tenant: $out"
-pass "the sandbox folders, VM names and TopoMojo tenant are derived from SDDC_DEV_ID, with no hex letter in the tenant"
+pass "the sandbox folders, VM names and TopoMojo tenant are derived from SDDC_DEV_ID, with no hex letter in the tenant, and the TopoMojo template is per profile"
 
 # every 2-letter id, plus ids that a plain shift or a careless escape would merge, must give distinct, non-hex tenants
 { for a in {a..z}; do for b in {a..z}; do echo "$a$b"; done; done; printf '%s\n' abc ghi zgh azg zzz zgzg gzg; } > "$WORK/ids"
@@ -438,10 +458,12 @@ pass "different SDDC_DEV_IDs always give different TopoMojo tenants, none with a
 
 for o in "SDDC_DS_DIR=crucible-dev-tim" "SDDC_DS_DIR=crucible-dev" "SDDC_DS_DIR=other-dir" "SDDC_DS_DIR=crucible-dev-tim/crucible-dev-xyz" \
          "SDDC_DS_DIR=Crucible-Dev-Tim/crucible-dev-xyz" "SDDC_VM_FOLDER=/DC/vm/crucible-dev-tim" "SDDC_VM_FOLDER=/DC/vm/Workloads" \
-         "SDDC_VM_FOLDER=/DC/vm/crucible-dev-xyz/../Production" "SDDC_DS_DIR=crucible-dev-xyz/.." "SDDC_DS_DIR=crucible-dev-xyz//x"; do
+         "SDDC_VM_FOLDER=/DC/vm/crucible-dev-xyz/../Production" "SDDC_DS_DIR=crucible-dev-xyz/.." "SDDC_DS_DIR=crucible-dev-xyz//x" \
+         "SDDC_DS_DIR=crucible-dev-xyz/" "SDDC_VM_FOLDER=/DC/vm/crucible-dev-xyz/"; do
     out=$(export "$o"; run 'echo NAMED') || true
     [[ "$out" != *NAMED* && ( "$out" == *crucible-dev-xyz* || "$out" == *"plain path"* ) ]] || fail "accepted the override $o: $out"
 done
+out=$(SDDC_VM_FOLDER=/DC/vm/crucible-dev-xyz/ run 'echo NAMED') || true; [[ "$out" == *"trailing slash"* ]] || fail "a trailing slash was not named as the problem: $out"
 out=$(SDDC_DS_DIR=sub/crucible-dev-xyz SDDC_VM_FOLDER=/DC/vm/crucible-dev-xyz run 'assert_deletable sub/crucible-dev-xyz/caster/x.iso && echo OK'); [[ "$out" == *OK* ]] || fail "refused an override that keeps xyz's folder: $out"
 pass "SDDC_DS_DIR and SDDC_VM_FOLDER overrides must keep the developer's own folder and can't point at another's"
 

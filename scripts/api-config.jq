@@ -50,10 +50,15 @@ def launched($launch; $env; $names):
     if ($api | get_ci("Enabled")) == true then ($api | get_ci("Profile"))
     else "disabled in local settings" end
   elif $mode == "profiles" then
-    # The local default and per-app profiles, for scripts that check which profile an app will load.
-    {profile: ($api | get_ci("Profile") // ""),
-     apps: (apps | map(.app as $app | {key: $app, value: ($api | get_ci("Apps") | get_ci($app) | get_ci("Profile") // "")})
-       | from_entries)}
+    # The local default and per-app profiles, for scripts that check which profile an app will load. The AppHost
+    # loads none when ApiConfig.Enabled isn't true (it defaults to false), nor for an app whose Enabled is false.
+    ($api | get_ci("Apps")) as $app_settings
+    | {enabled: (($api | get_ci("Enabled") | tostring | ascii_downcase) == "true"),
+     profile: ($api | get_ci("Profile") // ""),
+     apps: (apps | map(.app as $app | {key: $app, value: ($app_settings | get_ci($app) | get_ci("Profile") // "")})
+       | from_entries),
+     disabled: [apps[].app as $app
+       | select(($app_settings | get_ci($app) | get_ci("Enabled") | tostring | ascii_downcase) == "false") | $app]}
   elif $profile == "remove" then
     {required: [], settings:
       ($settings | set_ci("Launch";

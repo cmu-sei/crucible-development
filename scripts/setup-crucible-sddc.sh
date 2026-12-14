@@ -40,7 +40,7 @@
 # Seed content (public images, checksums verified; TinyCore's is pinned here):
 #   crucible-test-<id>-tinycore   TinyCore ISO (24 MB) on a small VM: fast console/deploy tests
 #   crucible-test-<id>-ubuntu     Ubuntu 24.04 cloud image OVA, marked as a template: OVA import/clone tests
-#   TopoMojo                 a stock template crucible-test-<id>-tinycore-topomojo (the TinyCore ISO, no disk, no NIC) linked
+#   TopoMojo                 a stock template crucible-test-<id>-tinycore-topomojo-<env> (the TinyCore ISO, no disk, no NIC) linked
 #                            into the workspace "crucible-test-<id> SDDC lab (<env>)". Launching that workspace, from TopoMojo
 #                            or a Moodle mod_topomojo activity, deploys a VM into the sandbox pool. The template has no
 #                            network because TopoMojo builds NSX segments for networks, which needs the Pod__Sddc__* keys.
@@ -98,6 +98,8 @@ usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | grep '^#' | grep -v '^# 
 ok()   { printf '  ok    %s\n' "$*"; }
 warn() { printf '  warn  %s\n' "$*"; }
 bad()  { printf '  FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
+# after a write: a dry run already printed the write it skipped, so it must not also report it as done
+wrote() { [[ $DRY_RUN -eq 1 ]] || ok "$@"; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 # conf_get <file> <key>: value of KEY=value. Call it only for non-secret keys, except inside load_vcenter and govc_run.
@@ -159,7 +161,9 @@ set_sandbox_names() {
     NAME_PREFIX="crucible-test-$SDDC_DEV_ID-"
     NAME_TINYCORE="${NAME_PREFIX}tinycore"
     NAME_UBUNTU="${NAME_PREFIX}ubuntu"
-    NAME_TOPO_TEMPLATE="${NAME_PREFIX}tinycore-topomojo"   # TopoMojo names its VMs <template>#<gamespace>, so vCenter shows whose they are
+    # TopoMojo names its VMs <template>#<gamespace>, so vCenter shows whose they are. The env is in the name, like the
+    # workspace's: two profiles sharing a template could never clean it, because the other's workspace still links it.
+    NAME_TOPO_TEMPLATE="${NAME_PREFIX}tinycore-topomojo-$ENV_NAME"
     # TopoMojo reads a tenant as the leading non-hex letters of a name's tag, so the tenant can hold no a-f. Writing
     # z as zz and a-f as zg-zl keeps it reversible, so two ids never share a tenant (a plain a-f -> g-l shift would
     # give abc and ghi the same one, and each TopoMojo's network cleanup would then delete the other's networks).
@@ -172,6 +176,8 @@ check_own_folder() { # check_own_folder <variable name> <path>
     local c own=0 parts
     # check_write_args compares -folder with SDDC_VM_FOLDER as a whole, so a .. in it would escape the folder named before it
     has_traversal "$2" && die "$1 '$2' has . or .. components or an empty one; give a plain path"
+    # the guards and govc join paths onto these with a /, so a trailing one would make an empty component
+    [[ "$2" != */ ]] || die "$1 '$2' ends in /; give it without the trailing slash"
     IFS=/ read -ra parts <<< "$2"
     for c in "${parts[@]}"; do
         if [[ "$c" == "crucible-dev-$SDDC_DEV_ID" ]]; then own=1
@@ -290,9 +296,10 @@ vc_read() { # read-only govc; skipped in dry-run
 # kc_token <client> <scope>: prints an access token. The password goes to curl on stdin (printf is a builtin), so
 # process listings never show it.
 kc_token() {
-    printf '%s' "$KEYCLOAK_PASSWORD" | curl -sk -m 20 -d grant_type=password -d "client_id=$1" \
-        -d "username=$KEYCLOAK_USER" --data-urlencode password@- \
-        -d "scope=$2" "$KEYCLOAK_URL/realms/crucible/protocol/openid-connect/token" \
+    # every value is form-encoded, so a + or & in the username or password reaches Keycloak as typed
+    printf '%s' "$KEYCLOAK_PASSWORD" | curl -sk -m 20 -d grant_type=password --data-urlencode "client_id=$1" \
+        --data-urlencode "username=$KEYCLOAK_USER" --data-urlencode password@- \
+        --data-urlencode "scope=$2" "$KEYCLOAK_URL/realms/crucible/protocol/openid-connect/token" \
         | jq -r '.access_token // empty'
 }
 
@@ -391,10 +398,16 @@ check_selected_profile() {
         --rawfile local_text "$SETTINGS_FILE" --rawfile base_text /dev/null \
         -f "$SCRIPT_DIR/api-config.jq" 2>/dev/null) \
         || { warn "could not parse appsettings.Development.json; check its JSON"; return; }
+    # The checks below read the profile's files, which only describe what runs when the AppHost loads them.
+    [[ "$(jq -r '.enabled' <<< "$profiles")" == true ]] || {
+        bad "ApiConfig is disabled in appsettings.Development.json (Launch.ApiConfig.Enabled is not true), so the AppHost loads no profile; select it with scripts/toggle-hypervisor.sh $ENV_NAME, then restart the AppHost"
+        return; }
     default=$(jq -r '.profile' <<< "$profiles")
     for app in player-vm-api topomojo caster-api; do
         prof=$(jq -r --arg a "$app" '.apps[$a] // ""' <<< "$profiles")
-        if [[ -z "$prof" ]]; then
+        if jq -e --arg a "$app" '.disabled | index($a)' <<< "$profiles" >/dev/null; then
+            warn "$app has ApiConfig.Apps.\"$app\".Enabled=false in appsettings.Development.json, so the AppHost loads no profile for it; remove that, then restart the AppHost"
+        elif [[ -z "$prof" ]]; then
             [[ "$default" == "$ENV_NAME" ]] && ok "$app uses profile '$ENV_NAME' (default)" \
                 || warn "$app has no per-app profile (default is '${default:-none}'); set ApiConfig.Apps.\"$app\".Profile to \"$ENV_NAME\" in appsettings.Development.json, then restart the AppHost"
         elif [[ "$prof" == "$ENV_NAME" ]]; then
@@ -852,7 +865,7 @@ clean_topo() {
     fi
     topo_write DELETE "$TOPO_API$4"
     [[ "$API_CODE" =~ ^2 ]] || topo_missing || { bad "could not delete TopoMojo $kind $name (HTTP $API_CODE): ${API_BODY:0:160}"; return 1; }
-    ok "deleted TopoMojo $kind $name"
+    wrote "deleted TopoMojo $kind $name"
 }
 
 # The workspace goes first: TopoMojo refuses to delete a template that a workspace still links, and deleting the
@@ -990,7 +1003,7 @@ cmd_clean() {
             # removes only the VM API's own row; it does not call vCenter
             api_write DELETE "$VM_API/api/vms/$reg"
             if [[ "$API_CODE" =~ ^2 || "$API_CODE" == 404 ]]; then
-                ok "removed local row for $name"
+                wrote "removed local row for $name"
                 state_update --arg n "$name" '(.vms[] | select(.name == $n)) |= del(.registered)'
             else
                 bad "could not remove local row for $name (HTTP $API_CODE)"; continue
@@ -1006,7 +1019,7 @@ cmd_clean() {
         else
             assert_disks_own "$name"
             [[ "$(vm_prop "$name" runtime.powerState)" == poweredOff ]] || vc_write "$name" vm.power -off -force "$SDDC_VM_FOLDER/$name" || true
-            if vc_write "$name" vm.destroy "$SDDC_VM_FOLDER/$name"; then ok "destroyed $name"; else bad "could not destroy $name"; continue; fi
+            if vc_write "$name" vm.destroy "$SDDC_VM_FOLDER/$name"; then wrote "destroyed $name"; else bad "could not destroy $name"; continue; fi
         fi
         state_update --arg n "$name" '.vms |= map(select(.name != $n))'
     done < <(state_get '.vms[] | "\(.name)|\(.uuid // "")|\(.registered // "")"')
@@ -1016,7 +1029,7 @@ cmd_clean() {
         if [[ $DRY_RUN -eq 0 ]] && ! ds_file_exists "$path"; then
             ok "$path is already gone"
         elif vc_write "$path" datastore.rm -ds "$DS_NAME" "$path"; then
-            ok "removed $path"
+            wrote "removed $path"
         else
             bad "could not remove $path"; continue
         fi
