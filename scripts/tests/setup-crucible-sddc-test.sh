@@ -291,6 +291,13 @@ out=$(PATH="$WORK/envbin:$PATH" run 'KEYCLOAK_PASSWORD=kc-s3cret-pw; kc_token to
 grep -q kc-s3cret-pw "$FAKE/stdin" && grep -q 'Authorization: Bearer bearer-s3cret' "$FAKE/stdin" || fail "curl didn't get the password and token on stdin"
 pass "the Keycloak password and bearer tokens reach curl on stdin, never a command line"
 
+teams='[{"id":"b","name":"Blue"},{"id":"r","name":"Red"}]'
+out=$(run "VIEW_ID=v1; api() { API_CODE=200; API_BODY='$teams'; }; ensure_team; echo TEAM=\$TEAM_ID") || true
+[[ "$out" != *TEAM=* && "$out" == *"no team named 'Admin' (teams: Blue, Red)"* ]] || fail "ensure_team used a team other than Admin: $out"
+out=$(run "VIEW_ID=v1; api() { API_CODE=200; API_BODY='[{\"id\":\"b\",\"name\":\"Blue\"},{\"id\":\"a\",\"name\":\"Admin\"}]'; }; ensure_team; echo TEAM=\$TEAM_ID")
+[[ "$out" == *TEAM=a* ]] || fail "ensure_team didn't pick the Admin team: $out"
+pass "VMs register only to the view's Admin team"
+
 
 out=$(SDDC_DS_DIR=other/crucible-dev-xyz run 'check_sandbox_overrides; echo "fails=$FAILS"'); [[ "$out" == *"SDDC_DS_DIR is overridden"* && "$out" == *"fails=0"* ]] || fail "no warning for an overridden SDDC_DS_DIR: $out"
 out=$(POOL=SDDC-Datacenter/Cluster-1/CMU-Testing run 'check_sandbox_overrides'); [[ -z "$out" ]] || fail "warned with the defaults: $out"

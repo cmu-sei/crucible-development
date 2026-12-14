@@ -696,8 +696,8 @@ ensure_team() {
     [[ "$VIEW_ID" == dry-run ]] && { TEAM_ID=dry-run; return; }
     api GET "$PLAYER_API/api/views/$VIEW_ID/teams"
     [[ "$API_CODE" == 200 ]] || die "Player API teams lookup returned HTTP $API_CODE"
-    id=$(jq -r '[.[] | select(.name=="Admin")][0].id // .[0].id // empty' <<< "$API_BODY")
-    [[ -n "$id" ]] || die "view has no team"
+    id=$(jq -r '[.[] | select(.name=="Admin")][0].id // empty' <<< "$API_BODY")
+    [[ -n "$id" ]] || die "view '$VIEW_NAME' has no team named 'Admin' (teams: $(jq -r '[.[].name] | if length == 0 then "none" else join(", ") end' <<< "$API_BODY")); delete or rename that view, then rerun setup"
     TEAM_ID="$id"
     ok "team 'Admin' ($TEAM_ID)"
 }
