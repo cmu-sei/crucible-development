@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Four safety checks, using isolated fixtures and dummy credentials. No test framework.
+# Five safety checks, using isolated fixtures and dummy credentials. No test framework.
 set -euo pipefail
 umask 077
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -111,3 +111,15 @@ cp "$app/appsettings.Development.json" "$case_root/invalid"
 expect_failure toggle lab
 cmp -s "$case_root/invalid" "$app/appsettings.Development.json" || fail 'Malformed JSON was overwritten'
 printf 'PASS: invalid input leaves selection unchanged\n'
+
+# 5. A commented template example, uncommented with its <marker> still in place, is unfilled.
+fixture
+setup_vsphere
+cp "$config/local/lab/topomojo.conf" "$case_root/topomojo"
+for line in 'Core__Tenant=<tenant>' 'Core__ConsoleHost=<console-proxy-host>'; do
+    cp "$case_root/topomojo" "$config/local/lab/topomojo.conf"
+    printf '%s\n' "$line" >> "$config/local/lab/topomojo.conf"
+    expect_failure toggle lab
+    grep -q 'Unfilled template placeholder for' "$log" || fail "Accepted an uncommented example: $line"
+done
+printf 'PASS: uncommented examples with markers are unfilled\n'
