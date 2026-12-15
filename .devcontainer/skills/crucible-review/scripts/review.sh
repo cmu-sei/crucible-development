@@ -118,7 +118,8 @@ case $cmd in
 
     if [[ $cli == claude && $lens == review && $range != uncommitted ]]; then
       # Claude Code's built-in /code-review finds more than a single pass with the review lens.
-      printf '/code-review %s %s\n' "$effort" "$range" >"$out/prompt.md"
+      # Without --max-findings it caps its findings (15 at xhigh) and drops the rest before we see them.
+      printf '/code-review %s --max-findings all %s\n' "$effort" "$range" >"$out/prompt.md"
       { printf '## The task this change is for\n\n'; cat "$task"; printf '\n\n'
         cat "$SKILL_DIR/references/lenses/code-review-context.md"
         printf '\n## Rules\n\n- Don'\''t modify files, commit, push, or open a browser.\n'; } >"$out/context.md"

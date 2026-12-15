@@ -3,14 +3,15 @@
     "sol-medium": { "cli": "codex", "model": "us.openai.gpt-6.1-sol", "effort": "medium" },
     "sol-high": { "cli": "codex", "model": "us.openai.gpt-6.1-sol", "effort": "high" },
     "opus-medium": { "cli": "claude", "model": "us.anthropic.claude-opus-5-5", "effort": "medium" },
-    "opus-high": { "cli": "claude", "model": "us.anthropic.claude-opus-5-5", "effort": "high" }
+    "opus-high": { "cli": "claude", "model": "us.anthropic.claude-opus-5-5", "effort": "high" },
+    "opus-xhigh": { "cli": "claude", "model": "us.anthropic.claude-opus-5-5", "effort": "xhigh" }
   },
   "tiers": {
     "simplify": { "claude": ["sol-medium"], "codex": ["opus-medium"] },
     "risk": { "claude": ["sol-medium"], "codex": ["opus-medium"] },
     "low": { "claude": ["opus-high"], "codex": ["opus-high"] },
     "medium": { "claude": ["sol-high", "opus-high"], "codex": ["opus-high", "sol-high"] },
-    "high": { "claude": ["sol-high", "opus-high"], "codex": ["opus-high", "sol-high"] },
+    "high": { "claude": ["sol-high", "opus-xhigh"], "codex": ["opus-xhigh", "sol-high"] },
     "ad-hoc": { "claude": ["sol-high"], "codex": ["opus-high"] }
   }
 }
