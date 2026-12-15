@@ -142,27 +142,49 @@ A QUESTION finding needs two things: the docs must describe what ships (fix them
 don't), and the question goes into `questions.md`. Report it as `question: <fixed sha | docs
 already match the code>`.
 
-## Phase 3: open the PR
+## Phase 3: prepare the PR, then open it when told
 
-1. Unless this is a dry run, push:
-   `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -u origin <branch>`.
+Nothing is pushed until the orchestrator has checked it: the repo is public, and a pushed
+commit stays in its history even after a later commit removes it.
+
+**3a. Prepare, without pushing.**
+
+1. If anything is marked `(security)`, rewrite this branch's unpushed history so that no commit
+   subject, message or intermediate diff mentions the gap: squash the commits that added and then
+   removed it, and reword subjects that name it. The simplest way is `git reset --soft <base>`
+   and one new commit with a neutral subject. Don't rewrite commits an existing PR already
+   pushed.
 2. Write the body as
    `/workspaces/crucible-development/.claude/skills/update-docs/references/pr-body.md` describes,
    with the flagged screenshots from `screenshots.md` and the questions from `questions.md`.
    Leave everything about a `(security)` gap out of the body and the docs: the question, any
-   finding about the same code, and any "Not settled" or "Noticed" entry about it. The repo is
-   public. They go in your report only. With an existing PR to update, build the Screenshots
-   section from `screenshot_table.py <base> HEAD` for images the branch already replaced, and
-   don't flag those again unless these releases changed the view again.
+   finding about the same code, and any "Not settled" or "Noticed" entry about it. They go in
+   your report only. With an existing PR to update, build the Screenshots section from
+   `screenshot_table.py <base> HEAD` (with `--local /tmp/update-docs/<app>/img` in a dry run,
+   since HEAD isn't pushed) for images the branch already replaced, and don't flag those again
+   unless these releases changed the view again.
 3. Dry run: write the body to `/tmp/update-docs/<app>/pr-body.md`, and stop.
-4. Otherwise, follow the crucible-pr skill to review the branch and open the PR as a draft.
-   Invoke it with the Skill tool, or read `~/.agents/skills/crucible-pr/SKILL.md`. The task
-   statement says which releases this documents and that the docs must match the code at
-   those tags. With an existing PR to update, use crucible-pr's flow for existing PRs instead:
-   review the new commits, then replace the description with `gh pr edit <n> --repo
-   cmu-sei/crucible --body-file <file>`. Don't open a second PR. If crucible-pr would have you
-   ask the user something, stop and report the question instead.
-5. Report the PR URL, the risk tier, and each review finding with what was done about it.
+4. Otherwise, follow the crucible-pr skill to review the branch and write the description, up to
+   and including `record.sh finalize`, `record.sh check` and the Risk & Review section from
+   `record.sh summary`, but stop before its "Open it" step: don't push and don't create or edit
+   the PR. Invoke it with the Skill tool, or read `~/.agents/skills/crucible-pr/SKILL.md`. The
+   task statement says which releases this documents and that the docs must match the code at
+   those tags. With an existing PR to update, use crucible-pr's flow for existing PRs to review
+   the new commits. If crucible-pr would have you ask the user something, stop and report the
+   question instead.
+5. Write the final body, Risk & Review included, to `/tmp/update-docs/<app>/pr-body.md`. Report
+   its path, `git log --format='%h %s' <base>..HEAD`, the risk tier, and each review finding with
+   what was done about it. Then wait.
+
+**3b. Open it, when the orchestrator says to.**
+
+1. Push:
+   `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -u origin <branch>`.
+2. Open the PR as a draft with `gh pr create --draft --repo cmu-sei/crucible --base main --head
+   <branch> --title "<title>" --body-file /tmp/update-docs/<app>/pr-body.md`. With an existing PR
+   to update, replace its description with `gh pr edit <n> --repo cmu-sei/crucible --body-file
+   <file>` instead; don't open a second PR.
+3. Add the labels with crucible-pr's `record.sh label <number>`, and report the PR URL.
 
 ## Phase 4: after a recapture (only if you're asked)
 

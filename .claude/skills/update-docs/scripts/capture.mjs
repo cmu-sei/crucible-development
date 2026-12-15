@@ -121,14 +121,18 @@ for (const shot of spec.shots) {
     if (onKeycloak()) throw new Error('redirected to the Keycloak login page');
     for (const s of shot.steps || []) {
       const actions = Object.keys(s).filter(k => ['click', 'fill', 'press', 'wait', 'waitMs', 'eval'].includes(k));
-      const extra = Object.keys(s).filter(k => !actions.includes(k) && !(k === 'value' && s.fill));
-      if (actions.length !== 1 || extra.length) throw new Error(`bad step ${JSON.stringify(s)}: use exactly one of click, fill (with value), press, wait, waitMs or eval`);
-      if (s.click) await page.locator(s.click).first().click({ timeout: 10000 });
-      else if (s.fill) await page.locator(s.fill).first().fill(s.value ?? '', { timeout: 10000 });
-      else if (s.press) await page.keyboard.press(s.press);
-      else if (s.wait) await page.locator(s.wait).first().waitFor({ timeout: 15000 });
-      else if (s.waitMs) await page.waitForTimeout(s.waitMs);
-      else if (s.eval) await page.evaluate(s.eval);
+      const extra = Object.keys(s).filter(k => !actions.includes(k) && !(k === 'value' && 'fill' in s));
+      const v = s[actions[0]];
+      const valid = actions[0] === 'waitMs' ? Number.isFinite(v) && v >= 0 : typeof v === 'string' && v.trim() !== '';
+      if (actions.length !== 1 || extra.length || !valid) throw new Error(`bad step ${JSON.stringify(s)}: use exactly one of click, fill (with value), press, wait, waitMs or eval, with a non-empty value`);
+      switch (actions[0]) {
+        case 'click': await page.locator(v).first().click({ timeout: 10000 }); break;
+        case 'fill': await page.locator(v).first().fill(String(s.value ?? ''), { timeout: 10000 }); break;
+        case 'press': await page.keyboard.press(v); break;
+        case 'wait': await page.locator(v).first().waitFor({ timeout: 15000 }); break;
+        case 'waitMs': await page.waitForTimeout(v); break;
+        case 'eval': await page.evaluate(v); break;
+      }
       await settle();
     }
     for (const h of spec.hide || []) {

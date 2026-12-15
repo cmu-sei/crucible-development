@@ -183,7 +183,7 @@ for a in "${APPS[@]}"; do
     echo "marker on origin/main: MISSING"
   fi
 
-  app_status=UP-TO-DATE; ref_date=""
+  app_status=UP-TO-DATE; ref_date=""; uptodate=()
   for r in "${repos[@]}"; do
     if ! rel=$(releases_of "$r"); then
       echo "$r: ERROR reading releases after 3 tries. Rerun: docs-range.sh $r"; errors=$((errors + 1)); bump ERROR; continue
@@ -200,8 +200,6 @@ for a in "${APPS[@]}"; do
     if ! grep -qxF "$target" <<<"$tags"; then
       echo "$r: ERROR --to $target is not a published application release (latest is $latest)"; errors=$((errors + 1)); bump ERROR; continue
     fi
-    tdate=$(awk -F'\t' -v t="$target" '$1==t{print $2}' <<<"$rel")
-    [[ $tdate > $ref_date ]] && ref_date=$tdate
     documented=""
     [[ -n $marker ]] && documented=$(jq -r --arg r "$r" '.[$r] // empty' <<<"$marker")
     if [[ -n $documented ]] && ! grep -qxF "$documented" <<<"$tags"; then
@@ -215,30 +213,37 @@ for a in "${APPS[@]}"; do
       bump NEEDS-BASELINE
     elif [[ $documented == "$target" ]] || vgt "$documented" "$target"; then
       echo "$r: documented $documented, target $target: up to date"
-      clone_state "$r" "$target"
+      uptodate+=("$r=$target")
       continue
     else
       range=$(while read -r t; do vgt "$t" "$documented" && ! vgt "$t" "$target" && echo "$t"; done <<<"$tags" | tr '\n' ' ')
       echo "$r: documented $documented -> target $target  releases: ${range% }"
       bump TO-DOCUMENT
     fi
+    tdate=$(awk -F'\t' -v t="$target" '$1==t{print $2}' <<<"$rel")
+    [[ $tdate > $ref_date ]] && ref_date=$tdate
     echo "  releases: https://github.com/$ORG/$r/releases (target: https://github.com/$ORG/$r/releases/tag/$target)"
 
     clone_state "$r" "$target"
   done
 
-  # Companions: the guide's other repositories, at the release that was current when the newest
-  # target came out. Not documented here; the writer and verifiers read them to check the other
+  # Companions: the guide's repositories with nothing to document in this run (not targeted, or
+  # up to date), at the highest application release published by the time the newest target with
+  # work came out. Not documented here; the writer and verifiers read them to check the other
   # layer (a UI's who-can claims against its API), and a recapture runs them.
-  if [[ -n $ref_date ]]; then
-    for c in ${APP_REPOS[$a]}; do
-      [[ -n ${want[$c]:-} ]] && continue
+  if [[ -z $ref_date ]]; then
+    for u in "${uptodate[@]}"; do clone_state "${u%%=*}" "${u#*=}"; done
+  else
+    companions=()
+    for c in ${APP_REPOS[$a]}; do [[ -z ${want[$c]:-} ]] && companions+=("$c"); done
+    for u in "${uptodate[@]}"; do companions+=("${u%%=*}"); done
+    for c in "${companions[@]}"; do
       if ! crel=$(releases_of "$c"); then
         echo "companion $c: ERROR reading releases after 3 tries"; errors=$((errors + 1)); bump ERROR; continue
       fi
       ctag=$(awk -F'\t' -v d="$ref_date" '$2 <= d {t=$1} END {print t}' <<<"$crel")
       if [[ -z $ctag ]]; then echo "companion $c: none (no application release before the target)"; continue; fi
-      echo "companion $c: $ctag (current when the target was published; for checking the other layer, not documented)"
+      echo "companion $c: $ctag (highest release published by the target's release; for checking the other layer, not documented)"
       clone_state "$c" "$ctag"
     done
   fi

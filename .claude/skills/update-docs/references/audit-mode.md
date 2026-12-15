@@ -211,9 +211,11 @@ both positions.
   permission or expose data separately, and say they shouldn't go in a public PR.
 - **Unreleased:** what's on `main` but not in a release, for a release-mode run later.
 
-Leave the plan in `plans/`. If the user wants a PR, push the branch and open it with the
-crucible-pr skill, as a draft, with the "Docs or code?" list in the body (minus the security
-ones).
+Leave the plan in `plans/`. If the user wants a PR, use the crucible-pr skill, as a draft, with
+the "Docs or code?" list in the body (minus the security ones). Before pushing, check the
+commit subjects, the diff and the final body, Risk & Review included, for anything about those
+security gaps, and squash or reword unpushed commits that mention one: a pushed commit stays
+public.
 
 ## Typical discrepancies
 
