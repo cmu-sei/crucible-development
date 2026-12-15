@@ -122,9 +122,12 @@ case $cmd in
       printf '/code-review %s --max-findings all %s\n' "$effort" "$range" >"$out/prompt.md"
       { printf '## The task this change is for\n\n'; cat "$task"; printf '\n\n'
         cat "$SKILL_DIR/references/lenses/code-review-context.md"
+        printf '\n'; cat "$SKILL_DIR/references/review-checks.md"
         printf '\n## Rules\n\n- Don'\''t modify files, commit, push, or open a browser.\n'; } >"$out/context.md"
     else {
       sed "s|{{MERGE_RISK_SKILL}}|$SKILL_DIR/../crucible-merge-risk/SKILL.md|g" "$lens_file"
+      # The review lens shares its Look beyond the diff and Test changes rules with /code-review's context.
+      if [[ $lens == review ]]; then printf '\n'; cat "$SKILL_DIR/references/review-checks.md"; fi
       printf '\n## The change\n\nRepository: `%s`\n\nReview %s. Read the surrounding code as needed.\n' "$repo" "$scope"
       printf '\n## The task\n\n'; cat "$task"
       printf '\n\n## Rules\n\n- Don'\''t modify files, commit, push, or open a browser.\n- Return your result as JSON matching the provided schema.\n'
