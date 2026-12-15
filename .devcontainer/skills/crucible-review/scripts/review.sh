@@ -57,7 +57,7 @@ invoke() {
         fi
         session_args=(--resume "$sid")
         prompt="$out/to-schema.md"
-        printf 'Return every finding from your review above in the provided JSON schema, one entry per finding, keeping your wording. Give each an id (F1, F2, ...), a severity (blocker, major, minor, nit), a category, and the fix in suggestion. Include anything you mentioned as optional, a follow-up or a nice-to-have, as a minor or nit finding. Put a one-sentence overall verdict in summary.\n' >"$prompt"
+        printf 'Return every finding from your review above in the provided JSON schema, one entry per finding, keeping your wording. Give each an id (F1, F2, ...), a severity (blocker, major, minor, nit), a category, and the fix in suggestion. Include anything you mentioned as optional, a follow-up or a nice-to-have, as a minor or nit finding. A defect hidden by a weakened, skipped or deleted test is at least major. Put a one-sentence overall verdict in summary.\n' >"$prompt"
       fi
       if [[ $rc -eq 0 ]]; then
         (cd "$repo" && claude -p "${session_args[@]}" --model "$model" --effort "$effort" \

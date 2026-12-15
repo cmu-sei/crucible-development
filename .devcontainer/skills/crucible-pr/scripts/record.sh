@@ -9,6 +9,7 @@
 #   record.sh finalize                            pin the record to the current HEAD and merge base
 #   record.sh check                               exit non-zero, listing problems, unless the record is complete
 #   record.sh summary                             print the PR body's Risk & Review section
+#   record.sh test-changes [<commit>]             list the branch's test files changed since <commit> (default: the merge base)
 #   record.sh path                                print the record's path
 #
 # The record lives in the repo's git dir, so it's never committed and works in linked worktrees.
@@ -28,6 +29,32 @@ rec="$dir/$(jq -rn --arg b "$branch" '$b | @uri').json"
 upd() { local tmp; tmp=$(mktemp); jq "$@" "$rec" >"$tmp" && mv "$tmp" "$rec"; }
 need() { [[ -f $rec ]] || die "no record for $branch; run: record.sh init <base> <author-cli>"; }
 base_ref() { local b; b=$(jq -r .base "$rec"); git rev-parse -q --verify "origin/$b" >/dev/null && echo "origin/$b" || echo "$b"; }
+
+# Test files, by the conventions in the Crucible repos: xUnit projects (Foo.Tests, Foo.Tests.Unit),
+# Angular/Vitest/Playwright specs, Moodle PHPUnit and Behat, test directories, and the fixtures, helpers,
+# setup files, snapshots, skip lists and runner configs that decide what a test checks. In crucible-tests,
+# every file is part of the test suite.
+export TEST_RE='(^|/)(tests?|__tests__|specs?|e2e|__mocks__|__snapshots__|__fixtures__|mocks?|fixtures?|test-utils|testing)/|(^|/)global-teardown\.[cm]?[jt]s$|\.Tests?[./]|Tests?\.cs$|\.(spec|test)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|_test\.(py|go|php)$|(^|/)(fixtures|test-helpers|test-setup|global-setup|ci-skip)\.[cm]?[jt]s$|(^|/)skip-in-ci\.json$|(^|/)(playwright|vitest|karma|jest)\.conf(ig)?\.[cm]?[jt]s$|\.snap$'
+# Test files changed from <commit> to HEAD, as git's name-status lines ("M\tpath", "R100\told\tnew").
+# With "existing", only tests that were already there at <commit>: modified, deleted or renamed.
+test_changes() {
+  local all=; [[ $(jq -r '.repo // "" | ascii_downcase' "$rec") == */crucible-tests ]] && all=1
+  git diff --name-status -M "$1" HEAD | awk -F'\t' -v existing="${2:-}" -v all="$all" '
+    (all || $2 ~ ENVIRON["TEST_RE"] || $3 ~ ENVIRON["TEST_RE"]) && !(existing && $1 ~ /^[AC]/)'
+}
+# Test files changed from <commit> to HEAD that the branch itself changes, now or as of <commit>,
+# so a rebase onto a base that changed other tests doesn't count.
+branch_test_changes() {
+  local mine changes
+  mine=$(mktemp)
+  { git diff --name-only -M "$(git merge-base "$(base_ref)" HEAD)" HEAD &&
+    git diff --name-only -M "$(git merge-base "$(base_ref)" "$1")" "$1"; } >"$mine" &&
+    changes=$(test_changes "$1") || { rm -f "$mine"; return 1; }
+  local rc=0
+  awk -F'\t' 'NR == FNR { mine[$0] = 1; next } ($2 in mine) || ($3 != "" && $3 in mine)' "$mine" - <<<"$changes" || rc=$?
+  rm -f "$mine"
+  return $rc
+}
 
 cmd=${1:-}; shift || true
 case $cmd in
@@ -88,7 +115,19 @@ case $cmd in
 
   check)
     need
-    problems=$(jq -r --arg h "$(git rev-parse HEAD)" --arg mb "$(git merge-base "$(base_ref)" HEAD)" --slurpfile rv "$REVIEWERS" '
+    # For each commit a reviewer saw, how many of the branch's test files changed between it and HEAD
+    # (1 if the commit is gone).
+    test_counts=$(jq -r '[.runs[] | select(.pass == "review" or .pass == "recheck") | .head] | unique[]' "$rec" \
+      | while read -r seen; do
+          # A gone commit, or a failure to list the changes, counts as changed.
+          n=1
+          if git cat-file -e "$seen^{commit}" 2>/dev/null && list=$(branch_test_changes "$seen"); then
+            n=$(grep -c . <<<"$list" || true)
+          fi
+          printf '%s %s\n' "$seen" "$n"
+        done | jq -Rn '[inputs | split(" ") | {(.[0]): (.[1] | tonumber)}] | add // {}')
+    problems=$(jq -r --arg h "$(git rev-parse HEAD)" --arg mb "$(git merge-base "$(base_ref)" HEAD)" --slurpfile rv "$REVIEWERS" \
+      --argjson tests_since "$test_counts" '
       . as $r
       | ($rv[0].tiers[$r.tier // "high"][$r.author_cli] // []) as $required
       # Only the latest score counts; gaps from earlier scores are superseded.
@@ -102,10 +141,14 @@ case $cmd in
                                else "missing the \($p) review the \($r.tier) tier requires" end),
           (if ([$r.runs[] | select(.pass == "risk")] | last | .head) == $h then empty
            else "the latest risk score does not cover HEAD; resume the scorer" end),
-          (if $r.tier == "low" then empty else
-            ($required[] as $p | [$r.runs[] | select((.pass == "review" or .pass == "recheck") and .profile == $p)] | last
-             | if . == null or .head == $h then empty
-               else "the \($p) reviewer has not seen HEAD; resume it to re-check the fixes" end) end),
+          ($required[] as $p | [$r.runs[] | select((.pass == "review" or .pass == "recheck") and .profile == $p)] | last
+           | if . == null or .head == $h then empty
+             # Medium and High re-check every new commit. Low re-checks only when tests changed: that is where
+             # a fix can hide a defect.
+             elif $r.tier != "low" then "the \($p) reviewer has not seen HEAD; resume it to re-check the fixes"
+             elif ($tests_since[.head] // 1) > 0 then
+               "test files changed after the \($p) review; resume it to re-check them (record.sh test-changes \(.head[0:7]))"
+             else empty end),
           ($r.findings[] | select(.disposition == null and (.pass != "risk" or .run_dir == $latest_risk)) | "finding \(.id) from \(.pass) (\(.run_dir | split("/") | last)) has no disposition"),
           (if any($r.tests[]; .commit == $h) then empty else "no automated test run recorded at HEAD" end)
         ] | .[]' "$rec")
@@ -116,7 +159,16 @@ case $cmd in
   summary)
     # The Risk & Review section for the PR body. Its collapsed header carries the tier and review status.
     need
-    jq -r --arg h "$(git rev-parse HEAD)" '
+    jq -e .risk "$rec" >/dev/null || die "no risk score yet; run the risk pass first"
+    # Existing tests the branch changed, listed so a human can check that none was weakened to pass.
+    mb=$(git merge-base "$(base_ref)" HEAD)
+    changed_tests=$(test_changes "$mb" existing | while IFS=$'\t' read -r st old new; do
+        read -r added removed _ < <(git diff --numstat -M "$mb" HEAD -- ":(top)$old" ${new:+":(top)$new"} | head -1)
+        jq -n --arg s "${st:0:1}" --arg p "$old" --arg n "$new" --arg a "${added:-0}" --arg d "${removed:-0}" \
+          '{status: $s, path: $p, new: $n, added: $a, removed: $d}'
+      done | jq -s .)
+    jq -r --arg h "$(git rev-parse HEAD)" --slurpfile changed_tests <(printf '%s' "$changed_tests") '
+      ($changed_tests[0]) as $changed_tests |
       def mark: {"low": "✅", "medium": "👀", "high": "⚠️", "n/a": ""}[.] // "";
       def cap: (.[0:1] | ascii_upcase) + .[1:];
       def name: {"alignment": "Alignment", "impact": "Impact", "verification": "Verification",
@@ -149,6 +201,13 @@ case $cmd in
           | "| \($run.pass | cap) | \($run.profile) | \($f | length) | "
             + (if ($f | length) == 0 then "none" else
                 ([$f | group_by(.disposition)[] | "\(length) \(.[0].disposition)"] | join(", ")) end) + " |"),
+        (if ($changed_tests | length) > 0 then
+          "", "**Existing Tests Changed:**",
+          ($changed_tests[:50][] | "- `\(.path)`: "
+            + (if .status == "D" then "deleted" elif .status == "R" then "renamed to `\(.new)`" else "modified" end)
+            + (if .added == "-" then " (binary)" else " (+\(.added)/-\(.removed))" end)),
+          (if ($changed_tests | length) > 50 then "- and \(($changed_tests | length) - 50) more" else empty end)
+         else empty end),
         (if ($declined_all | length) > 0 then
           "", "**Declined:**", ($declined_all[] | "- *\(.summary)*: \(.reason)")
          else empty end),
@@ -157,6 +216,11 @@ case $cmd in
         "<!-- crucible-pr: head=\($h) -->"' "$rec"
     ;;
 
+  test-changes)
+    # The branch's test files changed since <commit> (default: the merge base), for pointing a re-check at them.
+    need; branch_test_changes "${1:-$(git merge-base "$(base_ref)" HEAD)}" || die "couldn't list the test changes"
+    ;;
+
   path) echo "$rec" ;;
-  *) die "usage: record.sh init|add-run|dispose|tests|finalize|check|summary|path ..." ;;
+  *) die "usage: record.sh init|add-run|dispose|tests|finalize|check|summary|test-changes|path ..." ;;
 esac
