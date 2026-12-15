@@ -698,7 +698,9 @@ fetch() { # fetch <url> <dest>
     [[ -s "$2" ]] && return 0
     [[ $DRY_RUN -eq 1 ]] && { printf '  dry   download %s\n' "$1"; return 0; }
     mkdir -p "$CACHE_DIR"
-    curl -fL --retry 3 -m 1800 -o "$2.part" "$1" && mv "$2.part" "$2"
+    # Large images (the Debian ISO is ~3.7 GB) take a while on a slow link, so there is no total time limit: a transfer
+    # gives up only after a minute below 10 kB/s. A partial .part is resumed, by a retry and by the next run.
+    curl -fL --retry 3 -C - --speed-limit 10240 --speed-time 60 -o "$2.part" "$1" && mv "$2.part" "$2"
 }
 
 verify_sha256() { # verify_sha256 <file> <SHA256SUMS url> <name in sums> [download url]
@@ -803,6 +805,12 @@ record_vm() { # record_vm <vm>: remember the VM and the UUID it was created with
 # Debian live Xfce: an empty VM booting the ISO to a desktop, like TinyCore's but sized for a desktop
 seed_debian() {
     local name iso ds_iso
+    # an existing VM keeps the ISO it boots; checking for a newer release would upload ~3.7 GB more on every point release
+    if vm_exists "$NAME_DEBIAN"; then
+        warn_unowned "$NAME_DEBIAN"
+        if ensure_powered_on "$NAME_DEBIAN"; then ok "$NAME_DEBIAN ready (boots to the live desktop)"; fi
+        return 0
+    fi
     if [[ $DRY_RUN -eq 1 ]]; then name="debian-live-<current>-amd64-xfce.iso"
     else
         name=$(curl -fsL -m 60 "$DEBIAN_LIVE_BASE/SHA256SUMS" | awk '{sub(/^\*/, "", $2); print $2}' | grep -E "$DEBIAN_LIVE_PATTERN" | head -1) || true
@@ -815,14 +823,10 @@ seed_debian() {
         vc_write "$ds_iso" datastore.upload -ds "$DS_NAME" "$iso" "$ds_iso"
         state_update --arg p "$ds_iso" '.files += [$p] | .files |= unique'
     fi
-    if ! vm_exists "$NAME_DEBIAN"; then
-        # debian11_64Guest, not debian12: the cluster makes vmx-19 VMs, and debian12_64Guest needs vmx-20, so no host would run it.
-        vc_write "$NAME_DEBIAN" vm.create -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" \
-            -c 2 -m 2048 -g debian11_64Guest -net "$SDDC_VM_NETWORK" -on=false -disk 1GB -iso "[$DS_NAME] $ds_iso" "$NAME_DEBIAN"
-        record_vm "$NAME_DEBIAN"
-    else
-        warn_unowned "$NAME_DEBIAN"
-    fi
+    # debian11_64Guest, not debian12: the cluster makes vmx-19 VMs, and debian12_64Guest needs vmx-20, so no host would run it.
+    vc_write "$NAME_DEBIAN" vm.create -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" \
+        -c 2 -m 2048 -g debian11_64Guest -net "$SDDC_VM_NETWORK" -on=false -disk 1GB -iso "[$DS_NAME] $ds_iso" "$NAME_DEBIAN"
+    record_vm "$NAME_DEBIAN"
     if ensure_powered_on "$NAME_DEBIAN"; then ok "$NAME_DEBIAN ready (boots to the live desktop)"; fi
 }
 

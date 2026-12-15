@@ -529,7 +529,13 @@ out=$(DEBIAN=1 run 'state_init; check_state_target setup; curl() { printf "aaa  
 reset_fake; mkdir -p "$WORK/cache"; echo iso > "$WORK/cache/TinyCore-15.0.iso"
 out=$(run 'state_init; check_state_target setup; verify_pinned_sha256() { :; }; fetch() { :; }; seed_debian() { echo SEEDED; }; build_sandbox' || true)
 [[ "$out" != *SEEDED* ]] || fail "SDDC_DEBIAN=0 still seeded Debian"
-pass "setup seeds a Debian live Xfce VM from the ISO SHA256SUMS names, records it for clean, skips it with a warning when none is listed, and SDDC_DEBIAN=0 skips it"
+reset_fake; touch "$FAKE/vm-crucible-test-xyz-debian"
+out=$(DEBIAN=1 run 'state_init; check_state_target setup; curl() { echo CURL; }; fetch() { echo FETCH; }; seed_debian') || fail "an existing Debian VM failed seeding: $out"
+[[ "$out" != *CURL* && "$out" != *FETCH* && "$out" == *"crucible-test-xyz-debian ready"* ]] && ! grep -qE '^(datastore.upload|vm.create)' "$FAKE/log" ||
+    fail "an existing Debian VM still looked up, downloaded or uploaded an ISO: $out $(cat "$FAKE/log")"
+out=$(run "curl() { printf '%s\n' \"\$*\"; }; fetch http://x/big.iso '$WORK/cache/big.iso'")  || true
+[[ "$out" == *"-C -"* && "$out" == *"--speed-limit"* && "$out" != *" -m "* ]] || fail "downloads are not resumable, or still have a total time limit: $out"
+pass "setup seeds a Debian live Xfce VM from the ISO SHA256SUMS names, leaves an existing VM's ISO alone, resumes downloads, records it for clean, skips it with a warning when none is listed, and SDDC_DEBIAN=0 skips it"
 
 # ---------------------------------------------------------------- Ubuntu
 # a small OVF like the cloud image's: a network section, a disk Item and an Ethernet Item
