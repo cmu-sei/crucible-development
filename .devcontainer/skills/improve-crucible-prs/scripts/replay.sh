@@ -5,7 +5,7 @@
 #   replay.sh diff <run-dir>                           write and print change.patch (candidate vs baseline)
 #   replay.sh first-body <owner/name> <pr>             print the PR's first title and body, as first posted
 #   replay.sh reviewed <owner/name> <pr>               print, as JSON, the head, tier and reviewers the pre-PR review had
-#   replay.sh tier-history                             print every version of reviewers.json's tiers on main, with its date
+#   replay.sh tier-history [--fetch]                   print every version of reviewers.json's tiers on main, with its date
 #   replay.sh prepare <run-dir> <case-id> <owner/name> <pr>
 #                                                      leak-free clone at the head the pre-PR reviewers saw
 #   replay.sh run <run-dir> <case-id> <side> <rep> <profile>
@@ -69,11 +69,14 @@ case $cmd in
     ;;
 
   tier-history)
-    [[ $# -eq 0 ]] || die "usage: replay.sh tier-history"
+    [[ $# -eq 0 || $* == --fetch ]] || die "usage: replay.sh tier-history [--fetch]"
     rel=${SKILLS_SRC#"$DEV_TOP"/}/crucible-review/reviewers.json
-    # A stale origin/main would resolve newer PRs against older tier lists (read-only fetch).
-    timeout 120 git -C "$DEV_TOP" fetch -q origin main 2>/dev/null \
-      || echo "replay.sh: couldn't fetch origin/main; tier lists may be out of date" >&2
+    # A stale origin/main would resolve newer PRs against older tier lists. survey.sh fetches once per run
+    # (read-only, leaving FETCH_HEAD alone); the parallel triage and prep calls after it only read.
+    if [[ ${1:-} == --fetch ]]; then
+      timeout 120 git -C "$DEV_TOP" fetch -q --no-write-fetch-head origin main 2>/dev/null \
+        || echo "replay.sh: couldn't fetch origin/main; tier lists may be out of date" >&2
+    fi
     { git -C "$DEV_TOP" log --first-parent --format='%H %ct' origin/main -- "$rel" 2>/dev/null | while read -r h t; do
         git -C "$DEV_TOP" show "$h:$rel" | jq -c --argjson t "$t" '{since: $t, tiers}'; done
       # Nothing on main yet: this branch's version.

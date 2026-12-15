@@ -69,7 +69,7 @@ done
 # One record per PR. "Human" means not a bot and not the PR's author (agents post as the author).
 # The tier that picked the reviewers (tier.jq, the same rule as replay.sh reviewed). This uses the current body;
 # replay.sh reviewed uses the first one, and prepare's answer is the one a case replays at.
-jq -c -L "$HERE" --argjson hist "$(bash "$HERE/replay.sh" tier-history)" 'include "tier";
+jq -c -L "$HERE" --argjson hist "$(bash "$HERE/replay.sh" tier-history --fetch)" 'include "tier";
   def human($a): (.author.__typename // "User") != "Bot" and (.author.login // "" | test("\\[bot\\]$") | not)
                  and (.author.login // "") != $a;
   .author.login as $a | .createdAt as $c
