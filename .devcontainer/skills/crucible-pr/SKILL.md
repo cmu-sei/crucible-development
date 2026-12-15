@@ -37,7 +37,7 @@ Run each step with `review.sh run <profile> <lens> <repo> <base>..<head> <task-f
 
 Write from what you know from doing the work: why it was needed, what the user asked for, the decisions made, and approaches that were ruled out. Use the diff against the base to confirm what the code ends up as.
 
-Follow [assets/template.md](assets/template.md) for the sections, what counts as a breaking change or an API change, and the writing rules. `record.sh summary` prints the Risk & review section; place it where the template shows. The risk label carries the tier everywhere else, so there's no separate risk line.
+Follow [assets/template.md](assets/template.md) for the sections, what counts as a breaking change or an API change, and the writing rules. `record.sh summary` prints the Risk & Review section; place it where the template shows. The risk label carries the tier everywhere else, so there's no separate risk line.
 
 These repos are public. Don't reference internal or private material.
 
@@ -69,4 +69,4 @@ Use PR numbers, not branch names: given a branch, `gh stack link` creates an unr
 
 ## Keep it current
 
-When later commits change what the description says, rewrite the template's sections and keep any section a person added, such as a walkthrough video or screenshots. Update it with `gh pr edit <number> --repo <owner/name> --body-file <file>`. Update the title too if the outcome changed. New commits aren't reviewed yet, so add ", later commits not reviewed" after the commit in the Risk & review header.
+When later commits change what the description says, rewrite the template's sections and keep any section a person added, such as a walkthrough video or screenshots. Update it with `gh pr edit <number> --repo <owner/name> --body-file <file>`. Update the title too if the outcome changed. New commits aren't reviewed yet, so add ", later commits not reviewed" after the commit in the Risk & Review header.

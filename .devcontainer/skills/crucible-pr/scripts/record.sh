@@ -8,7 +8,7 @@
 #   record.sh tests "<command>" pass|fail         record an automated test run at HEAD
 #   record.sh finalize                            pin the record to the current HEAD and merge base
 #   record.sh check                               exit non-zero, listing problems, unless the record is complete
-#   record.sh summary                             print the PR body's Risk & review section
+#   record.sh summary                             print the PR body's Risk & Review section
 #   record.sh path                                print the record's path
 #
 # The record lives in the repo's git dir, so it's never committed and works in linked worktrees.
@@ -114,13 +114,13 @@ case $cmd in
     ;;
 
   summary)
-    # The Risk & review section for the PR body. Its collapsed header carries the tier and review status.
+    # The Risk & Review section for the PR body. Its collapsed header carries the tier and review status.
     need
     jq -r --arg h "$(git rev-parse HEAD)" '
       def mark: {"low": "✅", "medium": "👀", "high": "⚠️", "n/a": ""}[.] // "";
       def cap: (.[0:1] | ascii_upcase) + .[1:];
       def name: {"alignment": "Alignment", "impact": "Impact", "verification": "Verification",
-                 "rollback_cost": "Rollback cost", "error_detection": "Error detection"}[.];
+                 "rollback_cost": "Rollback Cost", "error_detection": "Error Detection"}[.];
       def count($n; $word): "\($n) \($word)\(if $n == 1 then "" else "s" end)";
       . as $r
       | ([$r.runs[] | select(.pass == "risk")] | last | .run_dir) as $latest_risk
@@ -133,14 +133,14 @@ case $cmd in
       | ([$r.runs[] | select(.pass == "review") | .profile] | unique | join(" + ")) as $who
       | ([$r.runs[] | select(.pass == "review" or .pass == "recheck")] | last | .head // "") as $seen
       | "<details>",
-        "<summary>Risk & review: \($tier | cap) \($tier | mark) · reviewed by \($who) at \($seen[0:7])"
+        "<summary>Risk & Review: \($tier | cap) \($tier | mark) · reviewed by \($who) at \($seen[0:7])"
           + (if $seen != $h then ", later commits not reviewed" else "" end) + " · "
           + (if ($rf | length) == 0 then "no findings"
              else count($fixed; "finding") + " fixed, \($declined) declined" end)
           + "</summary>",
         ($r.risk.categories | to_entries[]
           | "", "**\(.key | name):** \(.value.rating) \(.value.rating | mark)", (.value.gaps[] | "- \(.)")),
-        (if ($r.risk.minimums_applied | length) > 0 then "", "Minimum tier: \($r.risk.minimums_applied | join("; "))" else empty end),
+        (if ($r.risk.minimums_applied | length) > 0 then "", "Minimum Tier: \($r.risk.minimums_applied | join("; "))" else empty end),
         "",
         "| Pass | Reviewer | Findings | Outcome |",
         "| --- | --- | --- | --- |",
