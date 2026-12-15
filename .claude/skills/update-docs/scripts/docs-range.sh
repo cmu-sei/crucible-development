@@ -108,6 +108,30 @@ retry() { # retry <cmd...>: GitHub drops connections now and then; an error must
   done
   return 1
 }
+clone_state() { # clone_state <repo> <tag>: the local clone against a release tag, for recapture
+  local r=$1 tag=$2 clone tsha head branch st dirty untracked ndiff rel state
+  clone="$CRUCIBLE_ROOT/${CLONE[$r]}"
+  if [[ ! -d $clone/.git ]]; then echo "  clone: NONE at $clone"; return; fi
+  git -C "$clone" fetch origin --tags --quiet 2>/dev/null || echo "  warning: tag fetch failed in $clone"
+  tsha=$(git -C "$clone" rev-parse -q --verify "refs/tags/$tag^{commit}")
+  if [[ -z $tsha ]]; then echo "  clone: $clone (tag $tag not found locally)"; return; fi
+  head=$(git -C "$clone" rev-parse HEAD)
+  branch=$(git -C "$clone" rev-parse --abbrev-ref HEAD)
+  if ! st=$(git -C "$clone" status --porcelain --untracked-files=normal) ||
+     ! ndiff=$(git -C "$clone" diff --name-only "$tsha" HEAD); then
+    echo "  clone: $clone  ERROR reading its state; don't treat it as ready"; return
+  fi
+  dirty=$(grep -vc '^??' <<<"$st"); untracked=$(grep -c '^??' <<<"$st")
+  [[ -n $st ]] || dirty=0
+  ndiff=$(sed '/^$/d' <<<"$ndiff" | wc -l)
+  if [[ $head == "$tsha" ]]; then rel="at $tag"
+  elif git -C "$clone" merge-base --is-ancestor "$tsha" HEAD; then rel="ahead of $tag"
+  elif git -C "$clone" merge-base --is-ancestor HEAD "$tsha"; then rel="behind $tag"
+  else rel="diverged from $tag"; fi
+  state="clean"
+  if [[ $dirty -gt 0 || $untracked -gt 0 ]]; then state="DIRTY: $dirty modified, $untracked untracked"; fi
+  echo "  clone: $clone  branch: $branch  head: ${head:0:7} ($state)  $rel, $ndiff files differ from the tag"
+}
 vgt() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1) == "$1" ]]; } # $1 > $2
 
 errors=0
@@ -154,6 +178,10 @@ for a in "${APPS[@]}"; do
     fi
     documented=""
     [[ -n $marker ]] && documented=$(jq -r --arg r "$r" '.[$r] // empty' <<<"$marker")
+    if [[ -n $documented ]] && ! grep -qxF "$documented" <<<"$tags"; then
+      echo "$r: ERROR the marker says $documented, which isn't a published application release (latest is $latest). Fix docs-releases/$a.json."
+      errors=$((errors + 1)); continue
+    fi
 
     if [[ -z $documented ]]; then
       prev=$(awk -v t="$target" '$0==t{print p; exit} {p=$0}' <<<"$tags")
@@ -161,6 +189,7 @@ for a in "${APPS[@]}"; do
       [[ $app_status == NEEDS-BASELINE ]] || app_status=NEEDS-BASELINE
     elif [[ $documented == "$target" ]] || vgt "$documented" "$target"; then
       echo "$r: documented $documented, target $target: up to date"
+      clone_state "$r" "$target"
       continue
     else
       range=$(while read -r t; do vgt "$t" "$documented" && ! vgt "$t" "$target" && echo "$t"; done <<<"$tags" | tr '\n' ' ')
@@ -169,23 +198,7 @@ for a in "${APPS[@]}"; do
     fi
     echo "  releases: https://github.com/$ORG/$r/releases (target: https://github.com/$ORG/$r/releases/tag/$target)"
 
-    clone="$CRUCIBLE_ROOT/${CLONE[$r]}"
-    if [[ ! -d $clone/.git ]]; then echo "  clone: NONE at $clone"; continue; fi
-    git -C "$clone" fetch origin --tags --quiet 2>/dev/null || echo "  warning: tag fetch failed in $clone"
-    tsha=$(git -C "$clone" rev-parse -q --verify "refs/tags/$target^{commit}")
-    if [[ -z $tsha ]]; then echo "  clone: $clone (tag $target not found locally)"; continue; fi
-    head=$(git -C "$clone" rev-parse HEAD)
-    branch=$(git -C "$clone" rev-parse --abbrev-ref HEAD)
-    dirty=$(git -C "$clone" status --porcelain --untracked-files=no | wc -l)
-    untracked=$(git -C "$clone" status --porcelain --untracked-files=normal | grep -c '^??')
-    ndiff=$(git -C "$clone" diff --name-only "$tsha" HEAD | wc -l)
-    if [[ $head == "$tsha" ]]; then rel="at $target"
-    elif git -C "$clone" merge-base --is-ancestor "$tsha" HEAD; then rel="ahead of $target"
-    elif git -C "$clone" merge-base --is-ancestor HEAD "$tsha"; then rel="behind $target"
-    else rel="diverged from $target"; fi
-    state="clean"
-    if [[ $dirty -gt 0 || $untracked -gt 0 ]]; then state="DIRTY: $dirty modified, $untracked untracked"; fi
-    echo "  clone: $clone  branch: $branch  head: ${head:0:7} ($state)  $rel, $ndiff files differ from the tag"
+    clone_state "$r" "$target"
   done
 
   open=$(jq -r --arg a "$a" '

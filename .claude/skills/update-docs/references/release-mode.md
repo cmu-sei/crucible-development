@@ -197,14 +197,15 @@ are pushed, unless the user wants a recapture, which needs them. Keep them for a
 
 1. **The clones must serve the release.** That means every repository the app runs, not only
    the ones this run documents: the documented ones at their target tag, the others at their
-   latest release. Run `scripts/docs-range.sh <app>` for the guide's full list. It shows each
-   clone's branch, whether it's clean, and how far it is from the tag. A clone is ready only when
-   it's clean and "at <tag>" or "0 files differ". A DIRTY clone serves its uncommitted changes,
-   so it isn't ready, even at the tag. Otherwise the app would show something other than the
-   release. Changing a clone's checkout
-   changes the user's working tree, so ask before checking out the tag, detached, in the clean
-   clones that need it. Never stash, reset or discard anyone's changes. Note each clone's
-   original branch, and restore it at the end.
+   latest release. Run `scripts/docs-range.sh <app>` with the same `--to` pins as step 1, so it
+   checks each documented repository at the release this PR documents and lists the rest too.
+   It shows each clone's branch, whether it's clean, and how far it is from the tag. A clone is
+   ready only when it's clean and "at <tag>" or "0 files differ". A DIRTY clone serves its
+   uncommitted changes, so it isn't ready, even at the tag. Otherwise the app would show
+   something other than the release. Changing a clone's checkout changes the user's working
+   tree, so ask before checking out the tag, detached, in the clean clones that need it. Never
+   stash, reset or discard anyone's changes. Note each clone's original branch, and restore it
+   at the end.
 2. **Aspire must be running** with the guide's API and UI resources healthy (the Aspire MCP
    `list_resources` tool or `aspire describe`). Start or restart it with the aspire-orchestration
    skill. To launch only the apps you need, set `Launch__AddAllApplications=false` and
