@@ -27,6 +27,10 @@
 #   SDDC_DEV_ID=<initials> scripts/setup-crucible-sddc.sh <command> <env> [--dry-run] [--yes]
 #
 # Commands:
+#   profile    Write the per-developer settings preflight checks (TopoMojo tenant, pool and stores, the console proxy, and
+#              VMC's NSX values when unset) into an existing profile, backing up each file it changes.
+#              configure-hypervisors.sh sddc makes a new profile and then runs this. The console proxy comes from
+#              SDDC_CONSOLE_HOST, else the profile, else a prompt. Changes are printed; passwords are never touched.
 #   preflight  Check profiles, TopoMojo safety settings, vCenter, console proxy, govc and local services
 #   setup      preflight, then build the sandbox (folders, images, VMs), register it in Player, and add a TopoMojo
 #              workspace that deploys into it
@@ -120,7 +124,7 @@ parse_args() {
     [[ $# -ge 1 ]] || { usage; exit 1; }
     case "$1" in -h|--help|help) usage; exit 0 ;; esac
     CMD="$1"; shift
-    case "$CMD" in preflight|setup|status|clean|reset) ;; *) die "unknown command '$CMD' (try --help)" ;; esac
+    case "$CMD" in profile|preflight|setup|status|clean|reset) ;; *) die "unknown command '$CMD' (try --help)" ;; esac
     [[ $# -ge 1 ]] || die "missing env (the name of a profile directory under Crucible.AppHost/resources/api/config/local/)"
     ENV_NAME="$1"; shift
     [[ "$ENV_NAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "invalid env '$ENV_NAME' (lowercase letters, digits, - and _)"
@@ -136,7 +140,8 @@ parse_args() {
     [[ "$SDDC_POOL" =~ ^[^/]+/[^/]+/[^/].*$ ]] || die "SDDC_POOL must be <datacenter>/<cluster>/<pool>, got '$SDDC_POOL'"
     PROFILE_DIR="$REPO_ROOT/Crucible.AppHost/resources/api/config/local/$ENV_NAME"
     SETTINGS_FILE="$REPO_ROOT/Crucible.AppHost/appsettings.Development.json"
-    [[ -d "$PROFILE_DIR" ]] || die "no profile directory for env '$ENV_NAME' (expected ${PROFILE_DIR#$REPO_ROOT/})"
+    # profile says how to make a missing one
+    [[ -d "$PROFILE_DIR" || "$CMD" == profile ]] || die "no profile directory for env '$ENV_NAME' (expected ${PROFILE_DIR#$REPO_ROOT/})"
     STATE_FILE="$SCRIPT_DIR/sddc/.state-$ENV_NAME.json"
     # every command can take the id from the state, so status and clean still work in a shell that doesn't set it
     [[ -n "$SDDC_DEV_ID" ]] || SDDC_DEV_ID=$(state_get '.devId // empty')
@@ -528,6 +533,101 @@ cmd_preflight() {
     check_services
     if [[ $FAILS -gt 0 ]]; then printf '\n%d check(s) failed.\n' "$FAILS"; return 1; fi
     printf '\nPreflight passed.\n'
+}
+
+# ------------------------------------------------------------
+# profile
+# ------------------------------------------------------------
+# conf_set <file> <key> <value>: rewrites every active line for the key, matched as conf_get matches it, or appends
+# one. Values go through the environment, so awk doesn't read escapes in them. Keeps the file's mode and owner.
+conf_set() {
+    local tmp
+    [[ "$3" != *$'\n'* ]] || die "the value for $2 has a line break"
+    tmp=$(mktemp)
+    K="$2" V="$3" awk 'BEGIN { k = tolower(ENVIRON["K"]); line_out = ENVIRON["K"] "=" ENVIRON["V"] }
+        { t = $0; bom = ""; if (NR == 1 && sub(/^\xef\xbb\xbf/, "", t)) bom = "\xef\xbb\xbf"
+          if (t !~ /^[[:space:]]*#/ && (i = index(t, "="))) {
+              key = substr(t, 1, i - 1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+              if (tolower(key) == k) { print bom line_out; done = 1; next } }
+          print }
+        END { if (!done) print line_out }' "$1" > "$tmp" || { rm -f "$tmp"; die "could not rewrite ${1#$REPO_ROOT/}"; }
+    cat "$tmp" > "$1"; rm -f "$tmp"
+}
+
+declare -A PROFILE_BACKED_UP=()
+PROFILE_CHANGES=0
+# profile_set <file> <key> <value> [keep]: sets a non-secret key, printing the old and new value. With keep, a value
+# already there (and not a template <placeholder>) stays. The first change to a file backs it up next to it.
+profile_set() {
+    local f=$1 k=$2 v=$3 old rel=${1#$PROFILE_DIR/}
+    old=$(conf_get "$f" "$k")
+    if [[ "$old" == "$v" ]]; then ok "$rel $k=$v"; return; fi
+    if [[ "${4:-}" == keep && -n "$old" && "$old" != *'<'* ]]; then ok "$rel $k=$old (kept)"; return; fi
+    PROFILE_CHANGES=$((PROFILE_CHANGES + 1))
+    if [[ $DRY_RUN -eq 1 ]]; then printf '  [dry-run] %s %s: %s -> %s\n' "$rel" "$k" "${old:-unset}" "$v"; return; fi
+    if [[ -z "${PROFILE_BACKED_UP[$f]:-}" ]]; then
+        cp -p "$f" "$f.bak-$(date +%Y%m%d-%H%M%S)" || die "could not back up ${f#$REPO_ROOT/}"
+        PROFILE_BACKED_UP[$f]=1
+    fi
+    conf_set "$f" "$k" "$v"
+    printf '  set   %s %s: %s -> %s\n' "$rel" "$k" "${old:-unset}" "$v"
+}
+
+# The SDDC's console proxy: SDDC_CONSOLE_HOST, else what the profile already has, else asked for. It isn't
+# derivable, and no default is kept here.
+console_host() {
+    local h=${SDDC_CONSOLE_HOST:-} v
+    if [[ -z "$h" ]]; then
+        for v in "$(conf_get "$PROFILE_DIR/player-vm-api.conf" RewriteHost__RewriteHostUrl)" "$(conf_get "$PROFILE_DIR/topomojo.conf" Core__ConsoleHost)"; do
+            [[ -n "$v" && "$v" != *'<'* ]] && { h=$v; break; }
+        done
+    fi
+    if [[ -z "$h" ]] && is_tty; then
+        read -r -p "Console proxy host for this SDDC (relays ESXi consoles; ask the team): " h || true
+    fi
+    [[ -n "$h" ]] || die "set SDDC_CONSOLE_HOST to this SDDC's console proxy host (the host that relays ESXi consoles)"
+    [[ "$h" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$ ]] || die "the console proxy must be a host name, with an optional :port, got '$h'"
+    CONSOLE_HOST=$h
+}
+
+# Writes the settings preflight demands into a vSphere profile, making the profile first when it doesn't exist.
+cmd_profile() {
+    local pvm="$PROFILE_DIR/player-vm-api.conf" topo="$PROFILE_DIR/topomojo.conf" store k
+    printf 'Profile %s for SDDC_DEV_ID=%s\n' "$ENV_NAME" "$SDDC_DEV_ID"
+    if [[ ! -f "$pvm" ]]; then
+        # the sddc setup asks the vSphere questions with the sandbox's defaults, then runs this command itself
+        die "no profile at ${PROFILE_DIR#$REPO_ROOT/}; make it with: scripts/configure-hypervisors.sh sddc --profile $ENV_NAME"
+    fi
+    [[ -f "$topo" ]] || die "missing ${topo#$REPO_ROOT/}; make the profile with scripts/configure-hypervisors.sh vsphere --profile $ENV_NAME"
+    warn_state_dev
+    load_vcenter
+    [[ -n "$DS_NAME" && "$DS_NAME" != *'<'* && "$DS_NAME" != *[\[\]]* ]] || die "Vsphere__Hosts__0__DsName in ${pvm#$REPO_ROOT/} is not a datastore name: '$DS_NAME'"
+    console_host
+    store="[$DS_NAME] $SDDC_TOPO_DIR"
+    # always set: these keep TopoMojo inside this developer's sandbox
+    profile_set "$topo" Core__Tenant "$TOPO_TENANT"
+    profile_set "$topo" Pod__PoolPath "$SDDC_POOL"
+    for k in Pod__VmStore Pod__DiskStore Pod__IsoStore; do profile_set "$topo" "$k" "$store"; done
+    # Browsers can't reach the private ESXi hosts, so both apps send consoles through the proxy. TopoMojo always names
+    # the host in a vmhost query parameter, so the shared proxy reads that one, and player-vm-api must send the same.
+    profile_set "$pvm" Proxmox__Enabled false
+    profile_set "$pvm" RewriteHost__RewriteHost true
+    profile_set "$pvm" RewriteHost__RewriteHostUrl "$CONSOLE_HOST"
+    profile_set "$pvm" RewriteHost__RewriteHostQueryParam vmhost
+    profile_set "$topo" Pod__TicketUrlHandler querystring keep
+    profile_set "$topo" Core__ConsoleHost "$CONSOLE_HOST"
+    # VMC's NSX networking; kept when the profile already sets them
+    profile_set "$topo" Pod__IsNsxNetwork true keep
+    profile_set "$topo" Pod__Uplink vmc-hostswitch keep
+    profile_set "$topo" Pod__ExcludeNetworkMask vmcloud keep
+    profile_set "$topo" Pod__Vlan__Reservations__0__Id 0 keep
+    profile_set "$topo" Pod__Vlan__Reservations__0__Name bridge-net keep
+    # TopoMojo's expiry clean-up would delete real gamespace VMs; it stays a dry run unless you turn it off
+    profile_set "$topo" Core__Expirations__DryRun true keep
+    if [[ $DRY_RUN -eq 1 ]]; then printf '\n%d change(s) would be made.\n' "$PROFILE_CHANGES"; return 0; fi
+    printf '\n%d change(s) made' "$PROFILE_CHANGES"
+    [[ $PROFILE_CHANGES -eq 0 ]] || printf '; the old files are kept as *.conf.bak-<time> in %s' "${PROFILE_DIR#$REPO_ROOT/}"
+    printf '.\nRestart the AppHost if it is running, then run: SDDC_DEV_ID=%s scripts/setup-crucible-sddc.sh preflight %s\n' "$SDDC_DEV_ID" "$ENV_NAME"
 }
 
 # ------------------------------------------------------------
@@ -1044,6 +1144,7 @@ main() {
     parse_args "$@"
     need_tools
     case "$CMD" in
+        profile) cmd_profile ;;
         preflight) cmd_preflight ;;
         setup) cmd_setup ;;
         status) cmd_status ;;

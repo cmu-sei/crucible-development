@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Five safety checks, using isolated fixtures and dummy credentials. No test framework.
+# Six safety checks, using isolated fixtures and dummy credentials. No test framework.
 set -euo pipefail
 umask 077
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -12,7 +12,7 @@ fixture() {
     app="$case_root/Crucible.AppHost"
     config="$app/resources/api/config"
     mkdir -p "$case_root/scripts" "$config"
-    cp "$repo/scripts/"{api-config.sh,api-config.jq,configure-hypervisors.sh,toggle-hypervisor.sh} "$case_root/scripts/"
+    cp "$repo/scripts/"{api-config.sh,api-config.jq,configure-hypervisors.sh,toggle-hypervisor.sh,setup-crucible-sddc.sh} "$case_root/scripts/"
     cp -R "$repo/Crucible.AppHost/resources/api/config/templates" "$config/templates"
     printf '%s\n' '{"Launch":{"Dev":["Player","Caster","TopoMojo"]}}' > "$app/appsettings.json"
     # Exercise comments, trailing commas, literal URL/comment text, and key casing.
@@ -123,3 +123,20 @@ for line in 'Core__Tenant=<tenant>' 'Core__ConsoleHost=<console-proxy-host>'; do
     grep -q 'Unfilled template placeholder for' "$log" || fail "Accepted an uncommented example: $line"
 done
 printf 'PASS: uncommented examples with markers are unfilled\n'
+
+# 6. sddc: the vSphere setup with the sandbox defaults, then the per-developer settings; nothing sensitive logged.
+fixture
+printf 'abc\nvc.test\ndev@sddc.test\nfake-password\n\n\n' |
+    SDDC_CONSOLE_HOST=proxy.test guided sddc --profile lab > "$log" 2>&1 || fail "sddc setup failed: $(cat "$log")"
+topo="$config/local/lab/topomojo.conf"
+equal "$(conf_value "$topo" Core__Tenant)" mojozgzhzi 'Tenant not derived from the developer id'
+equal "$(conf_value "$topo" Pod__PoolPath)" SDDC-Datacenter/Cluster-1/CMU-Testing 'Pool is not the sandbox pool'
+equal "$(conf_value "$topo" Pod__IsoStore)" '[WorkloadDatastore] crucible-dev-abc/topomojo' 'Stores are not in the sandbox'
+equal "$(conf_value "$topo" Core__ConsoleHost)" proxy.test 'Console proxy not set for TopoMojo'
+equal "$(conf_value "$config/local/lab/player-vm-api.conf" RewriteHost__RewriteHostUrl)" proxy.test 'Console proxy not set for player-vm-api'
+equal "$(conf_value "$config/local/lab/player-vm-api.conf" Vsphere__Hosts__0__Username)" dev@sddc.test 'Login changed'
+equal "$(stat -c %a "$topo")" 600 'Config is not private'
+jq -e '.launch.ApiConfig.Profile == "lab"' "$app/appsettings.Development.json" >/dev/null || fail 'sddc did not select the profile'
+if grep -Fq fake-password "$log"; then fail 'Credential was exposed'; fi
+printf 'abc\n' | expect_failure guided sddc --profile ../escape
+printf 'PASS: sddc writes the sandbox settings for the developer id\n'

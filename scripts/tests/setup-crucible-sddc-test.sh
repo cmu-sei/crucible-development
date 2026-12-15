@@ -53,7 +53,7 @@ run() {
       [[ -z "$SDDC_DEV_ID" ]] || set_sandbox_names
       ASSUME_YES=${YES:-1}   # the clean tests answer yes; the prompt tests set YES=0
       get_token() { :; }; get_topo_token() { :; }; try_topo_token() { :; }; TOPO_WORKSPACE_NAME=w; api_write() { printf 'api %s %s\n' "$1" "$2" >> "$FAKE/log"; API_CODE=204; API_BODY='{}'; }
-      load_vcenter
+      [[ -n "${NO_LOAD:-}" ]] || load_vcenter
       eval "$1" ) 2>&1
 }
 
@@ -510,5 +510,60 @@ reset_fake; state "$S"; out=$(run 'warn_state_dev'); [[ -z "$out" ]] || fail "wa
 topo ""; sed -i "s/^Core__Tenant=.*/Core__Tenant=mojotst/" "$PROFILE/topomojo.conf"; out=$(run 'check_topomojo_profile' || true); [[ "$out" == *"set Core__Tenant=mojoxyzz"* ]] || fail "the tenant failure doesn't give the line to set: $out"
 topo ""
 pass "the view and workspace names carry the id, status and preflight warn about a state made with another id, and a wrong tenant names the fix"
+
+# ---------------------------------------------------------------- profile
+# a profile as the vSphere guided setup leaves it, plus a stale tenant, a kept uplink and a case-variant key
+profile_files() {
+    printf '\xef\xbb\xbfVsphere__Hosts__0__Address=vc1\nVsphere__Hosts__0__DsName=ds\nVsphere__Hosts__0__Username=u\nVsphere__Hosts__0__Password=s3cret-pw\nVsphere__Hosts__0__Enabled=true\nProxmox__Enabled=false\n' > "$PROFILE/player-vm-api.conf"
+    printf 'Pod__Url=https://vc1/sdk\nPod__Password=t0po-pw\ncore__tenant=mojotst\nPod__PoolPath=DC/Cluster\nPod__VmStore=[ds] topomojo\nPod__DiskStore=[ds] topomojo\nPod__IsoStore=[ds] topomojo\n# Core__ConsoleHost=<console-proxy-host>\nPod__Uplink=my-uplink\n' > "$PROFILE/topomojo.conf"
+    chmod 600 "$PROFILE/topomojo.conf"
+    rm -f "$PROFILE"/*.bak-*
+}
+profile_files
+before=$(cat "$PROFILE/topomojo.conf" "$PROFILE/player-vm-api.conf")
+out=$(SDDC_CONSOLE_HOST=proxy.example run 'DRY_RUN=1; cmd_profile') || fail "profile --dry-run failed: $out"
+[[ "$before" == "$(cat "$PROFILE/topomojo.conf" "$PROFILE/player-vm-api.conf")" ]] || fail "profile --dry-run changed the profile"
+[[ "$out" == *"Core__Tenant: mojotst -> mojoxyzz"* ]] || fail "profile --dry-run did not show the tenant change: $out"
+ls "$PROFILE"/*.bak-* >/dev/null 2>&1 && fail "profile --dry-run made a backup"
+out=$(SDDC_CONSOLE_HOST=proxy.example run 'cmd_profile') || fail "profile failed: $out"
+[[ "$out" != *s3cret-pw* && "$out" != *t0po-pw* ]] || fail "profile printed a password: $out"
+c="$PROFILE/topomojo.conf"; p="$PROFILE/player-vm-api.conf"
+for kv in Core__Tenant=mojoxyzz Pod__PoolPath=DC/Cl/Pool 'Pod__VmStore=[ds] crucible-dev-xyz/topomojo' 'Pod__DiskStore=[ds] crucible-dev-xyz/topomojo' \
+          'Pod__IsoStore=[ds] crucible-dev-xyz/topomojo' Core__ConsoleHost=proxy.example Pod__Uplink=my-uplink Pod__IsNsxNetwork=true \
+          Pod__Vlan__Reservations__0__Name=bridge-net Core__Expirations__DryRun=true Pod__Password=t0po-pw; do
+    grep -qxF "$kv" "$c" || fail "topomojo.conf lacks $kv: $(cat "$c")"
+done
+for kv in RewriteHost__RewriteHost=true RewriteHost__RewriteHostUrl=proxy.example RewriteHost__RewriteHostQueryParam=vmhost Vsphere__Hosts__0__Password=s3cret-pw; do
+    grep -qxF "$kv" "$p" || fail "player-vm-api.conf lacks $kv: $(cat "$p")"
+done
+[[ $(grep -ci '^core__tenant=' "$c") == 1 ]] || fail "the tenant is set on more than one line: $(cat "$c")"
+grep -qxF '# Core__ConsoleHost=<console-proxy-host>' "$c" || fail "profile rewrote a comment"
+[[ $(head -c3 "$p" | od -An -tx1 | tr -d ' ') == efbbbf ]] || fail "profile dropped the BOM of player-vm-api.conf"
+[[ $(stat -c %a "$c") == 600 ]] || fail "profile changed the mode of topomojo.conf"
+[[ $(ls "$PROFILE"/topomojo.conf.bak-* | wc -l) == 1 ]] || fail "topomojo.conf was not backed up once"
+grep -qx 'core__tenant=mojotst' "$PROFILE"/topomojo.conf.bak-* || fail "the backup is not the old file"
+out=$(run 'check_topomojo_profile; check_player_vm_profile' || true)
+[[ "$out" != *FAIL* ]] || fail "preflight's profile checks fail after profile: $out"
+rm -f "$PROFILE"/*.bak-*
+out=$(run 'cmd_profile') || fail "a second profile run failed: $out"
+[[ "$out" == *"0 change(s) made."* ]] && ! ls "$PROFILE"/*.bak-* >/dev/null 2>&1 || fail "a second profile run changed something: $out"
+pass "profile writes the sandbox and console settings preflight checks, keeps set NSX values, comments, BOM, mode and passwords, backs up once, and dry-run writes nothing"
+
+profile_files; sed -i '/RewriteHost/d' "$PROFILE/player-vm-api.conf"
+out=$(SDDC_CONSOLE_HOST= run 'is_tty() { false; }; cmd_profile; echo DONE') || true
+[[ "$out" != *DONE* && "$out" == *"set SDDC_CONSOLE_HOST"* ]] || fail "profile ran without a console proxy: $out"
+out=$(SDDC_CONSOLE_HOST='proxy.example/x' run 'cmd_profile; echo DONE') || true
+[[ "$out" != *DONE* ]] || fail "profile took a console proxy that is not a host: $out"
+rm -f "$PROFILE/player-vm-api.conf"
+out=$(NO_LOAD=1 run 'is_tty() { false; }; cmd_profile; echo DONE') || true
+[[ "$out" != *DONE* && "$out" == *"configure-hypervisors.sh sddc --profile t"* ]] || fail "profile without a profile and a terminal did not point at the guided setup: $out"
+printf 'Vsphere__Hosts__0__Address=vc1\nVsphere__Hosts__0__DsName=ds\nVsphere__Hosts__0__Username=u\nVsphere__Hosts__0__Password=s3cret-pw\n' > "$PROFILE/player-vm-api.conf"
+topo ""
+pass "profile refuses without a console proxy host, with a bad one, and without a profile when it can't run the guided setup"
+
+mkdir -p "$WORK/repo2/scripts"
+out=$(run 'REPO_ROOT="$WORK/repo2"; SCRIPT_DIR="$WORK/repo2/scripts"; parse_args profile newenv; echo PARSED') || true
+[[ "$out" == *PARSED* ]] || fail "profile refused an env with no profile directory yet: $out"
+pass "profile parses for an env whose profile does not exist yet"
 
 printf '\n%d checks passed\n' "$PASSES"

@@ -156,8 +156,24 @@ builds a sandbox for each developer. Set `SDDC_DEV_ID` to your initials, or any 
 lowercase letters; every name the script uses on the SDDC carries it, so developers sharing an SDDC
 don't share a sandbox. When it isn't set, the script reads it from the profile's state file.
 
+Make the profile with the `sddc` guided setup:
+
+```bash
+./scripts/configure-hypervisors.sh sddc --profile <profile>
+```
+
+It asks for your id, then the vSphere questions, with the sandbox pool and
+`WorkloadDatastore` as defaults. Enter your own vCenter login. Then it runs
+`setup-crucible-sddc.sh profile`, which writes the settings in the table below and the
+console proxy, and selects the profile. The console proxy is the host that relays ESXi
+consoles. Ask the team for it, and set it in `SDDC_CONSOLE_HOST` to skip the prompt. To
+fix an existing profile, run `SDDC_DEV_ID=abc ./scripts/setup-crucible-sddc.sh profile <profile>`.
+It prints each change, backs up each file it changes as `<file>.bak-<time>`, and keeps
+NSX values that are already set. Restart the AppHost after either one.
+
 ```bash
 export SDDC_DEV_ID=abc
+./scripts/setup-crucible-sddc.sh profile <profile>     # writes the sandbox settings into an existing profile
 ./scripts/setup-crucible-sddc.sh preflight <profile>   # checks only
 ./scripts/setup-crucible-sddc.sh setup <profile>       # folders, seed VMs, Player view, TopoMojo workspace
 ./scripts/setup-crucible-sddc.sh status <profile>      # console handshake per VM
