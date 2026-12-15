@@ -99,6 +99,15 @@ case $cmd in
     [[ $disp =~ ^(fixed|applied|declined)$ ]] || die "disposition must be fixed, applied or declined"
     [[ -n $val ]] || die "a $disp disposition needs a ${disp/declined/reason}"
     jq -e --arg d "$run" --arg id "$id" 'any(.findings[]; .run_dir == $d and .id == $id)' "$rec" >/dev/null || die "no finding $id from $run"
+    if [[ $disp != declined ]]; then
+      # Store the full SHA, so a ref like HEAD can't later point at a different commit.
+      val=$(git rev-parse -q --verify "$val^{commit}") || die "no commit $4"
+      mb=$(git merge-base "$(base_ref)" HEAD) || die "can't find the merge base of $(base_ref) and HEAD"
+      # On the branch: an ancestor of HEAD, and not of the merge base (exit 1; any other code is an error).
+      git merge-base --is-ancestor "$val" HEAD || die "commit $4 isn't on this branch"
+      rc=0; git merge-base --is-ancestor "$val" "$mb" || rc=$?
+      [[ $rc -eq 1 ]] || die "commit $4 isn't on this branch"
+    fi
     upd --arg d "$run" --arg id "$id" --arg disp "$disp" --arg v "$val" '
       (.findings[] | select(.run_dir == $d and .id == $id)) |= . + {disposition: $disp}
         + (if $disp == "declined" then {reason: $v} else {commit: $v} end)'
@@ -126,8 +135,27 @@ case $cmd in
           fi
           printf '%s %s\n' "$seen" "$n"
         done | jq -Rn '[inputs | split(" ") | {(.[0]): (.[1] | tonumber)}] | add // {}')
+    # For each commit a reviewer saw, how many commits since then are anything but a recorded minor or nit
+    # fix (a blocker or major fix, a revert, new work). A commit that also fixes a blocker or major finding
+    # isn't a minor fix. If HEAD no longer contains the commit (gone, rewound or rebased), it counts as changed.
+    fix_commits() { # full SHAs of the fix commits for findings matching the jq condition $1
+      jq -r ".findings[] | select((.disposition == \"fixed\" or .disposition == \"applied\") and ($1)) | .commit // empty" "$rec" \
+        | while read -r c; do [[ $c =~ ^[0-9a-f]{7,40}$ ]] && git rev-parse -q --verify "$c^{commit}" || true; done | sort -u
+    }
+    # Only an explicit minor or nit severity earns the exemption, and only for a commit that fixes nothing else.
+    other_fixes=$(fix_commits '.severity != "minor" and .severity != "nit"')
+    minor_fixes=$(fix_commits '.severity == "minor" or .severity == "nit"' | grep -vxF -e "${other_fixes:-none}" || true)
+    unchecked_counts=$(jq -r '[.runs[] | select(.pass == "review" or .pass == "recheck") | .head] | unique[]' "$rec" \
+      | while read -r seen; do
+          # A failure to list the commits counts as changed too.
+          n=1
+          if git merge-base --is-ancestor "$seen" HEAD 2>/dev/null && list=$(git rev-list "$seen..HEAD"); then
+            n=$(printf '%s' "$list" | grep -cvxF -e "${minor_fixes:-none}" || true)
+          fi
+          printf '%s %s\n' "$seen" "$n"
+        done | jq -Rn '[inputs | split(" ") | {(.[0]): (.[1] | tonumber)}] | add // {}')
     problems=$(jq -r --arg h "$(git rev-parse HEAD)" --arg mb "$(git merge-base "$(base_ref)" HEAD)" --slurpfile rv "$REVIEWERS" \
-      --argjson tests_since "$test_counts" '
+      --argjson tests_since "$test_counts" --argjson unchecked_since "$unchecked_counts" '
       . as $r
       | ($rv[0].tiers[$r.tier // "high"][$r.author_cli] // []) as $required
       # Only the latest score counts; gaps from earlier scores are superseded.
@@ -143,9 +171,10 @@ case $cmd in
            else "the latest risk score does not cover HEAD; resume the scorer" end),
           ($required[] as $p | [$r.runs[] | select((.pass == "review" or .pass == "recheck") and .profile == $p)] | last
            | if . == null or .head == $h then empty
-             # Medium and High re-check every new commit. Low re-checks only when tests changed: that is where
-             # a fix can hide a defect.
-             elif $r.tier != "low" then "the \($p) reviewer has not seen HEAD; resume it to re-check the fixes"
+             # Medium and High re-check every commit since the review except fixes for minor and nit findings,
+             # unless they change tests: that is where a fix can hide a defect, so test changes need one at any tier.
+             elif $r.tier != "low" and ($unchecked_since[.head] // 1) > 0 then
+               "commits other than minor or nit fixes landed after the \($p) review; resume it to re-check them"
              elif ($tests_since[.head] // 1) > 0 then
                "test files changed after the \($p) review; resume it to re-check them (record.sh test-changes \(.head[0:7]))"
              else empty end),
