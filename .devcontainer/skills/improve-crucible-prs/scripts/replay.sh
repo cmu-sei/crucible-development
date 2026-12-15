@@ -119,10 +119,11 @@ case $cmd in
     aws=(); [[ -d $HOME/.aws ]] && aws=(--ro-bind "$HOME/.aws" "$home/.aws")
     specs=/workspaces/crucible-development/design-specs
     [[ -d $specs ]] && ro+=(--ro-bind "$specs" "$specs")
-    # Hidden: today's app repos (/mnt/data), this workspace, /tmp (earlier replays), and the real $HOME
-    # (authoring transcripts, memory, settings). Each reviewer gets a fresh $HOME and sees only its own run.
+    # Read-only everywhere except its own output dir and fresh $HOME (and an empty /tmp). Hidden: today's app
+    # repos (/mnt/data), this workspace, /tmp (earlier replays), and the real $HOME (authoring transcripts,
+    # memory, settings). Each reviewer sees only its own run.
     rc=0
-    timeout "${REPLAY_TIMEOUT:-60m}" bwrap --dev-bind / / --tmpfs /mnt/data --tmpfs /workspaces --tmpfs /tmp --tmpfs "$HOME" \
+    timeout "${REPLAY_TIMEOUT:-60m}" bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /mnt/data --tmpfs /workspaces --tmpfs /tmp --tmpfs "$HOME" \
       "${ro[@]}" --bind "$out" "$out" --bind "$home" "$home" "${aws[@]}" \
       --setenv HOME "$home" --setenv CODEX_HOME "$home/.codex" --setenv PATH "$home/bin:/usr/local/bin:/usr/bin:/bin" \
       --chdir "$clone" \

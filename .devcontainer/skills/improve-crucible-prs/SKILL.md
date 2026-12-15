@@ -36,7 +36,7 @@ If what would have prevented a miss is somewhere else, it goes in the report und
 7. **Prepare the cases.** One subagent per case, in parallel, with [references/case-prep.md](references/case-prep.md). Each makes the leak-free clone, the task statement and the ground truth, before any run.
 8. **Replay.** `bash scripts/replay.sh run-all "$RD" 2 4`, in the background. It runs every case on both sides with that tier's reviewers, each in a sandbox, and skips complete runs. If any fail, run it again once. A case whose runs fail twice gets `"excluded": "<reason>"` in `cases.json`.
 9. **Grade.** For each case, `bash scripts/replay.sh blind "$RD" <id>`, then one grader subagent per case with [references/grading.md](references/grading.md).
-10. **Verdict.** `python3 scripts/tally.py "$RD" | tee "$RD/tally.md"`. Exit 0: the candidate passes the bar. Exit 1: it doesn't.
+10. **Verdict.** `python3 scripts/tally.py "$RD"`. It prints the tables and writes them to `$RD/tally.md`. Exit 0: the candidate passes the bar. Exit 1: it doesn't. Exit 2: fix what it names first (a missing run, no held-out case left, or an unchecked network fetch).
 11. **Report.** Write `$RD/report.md` and show the user its path and the verdict. It has these sections:
     - **Survey:** the window, PR counts, misses per group and tier, how many were closely reviewed.
     - **The Change:** the target group, why it should help, and the diff.
@@ -79,4 +79,4 @@ If you can't dispatch subagents (on Codex, for example), do the triage, case pre
 | Counting a "defect" that's handled elsewhere (an installer, a caller's check) | False ground truth: triage shows the failing path at the head |
 | Grading while knowing which run is which | Use `replay.sh blind` and a separate grader |
 | A change that makes reviewers report in a new format | The grader can tell the candidate's findings apart, so the grading isn't blind: change what reviewers check, not how they write it up |
-| Ignoring a run flagged for network fetches | The reviewer may have read the PR or later commits: check what it fetched, and rerun or exclude the case |
+| Ignoring a run flagged for network fetches | The reviewer may have read the PR or later commits. Check what it fetched: rerun or exclude the case, or, if it fetched only something from before the head (a pinned package, say), add `"network_checked": "<what it fetched>"` to the case in `cases.json`. `tally.py` won't give a verdict until you do |

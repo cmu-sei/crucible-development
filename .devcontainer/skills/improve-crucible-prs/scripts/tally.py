@@ -3,9 +3,10 @@
 
     tally.py <run-dir>
 
-Reads cases.json, cases/<id>/case.json, labels/<id>.json, grades/<id>.json and the run dirs under runs/.
-Prints markdown tables and the verdict, and exits 0 when the candidate passes, 1 when
-it doesn't, 2 on missing or malformed input.
+Reads cases.json, labels/<id>.json, grades/<id>.json, each side's reviewers.json and the run dirs under runs/.
+Prints markdown tables and the verdict, writes them to tally.md, and exits 0 when the candidate passes, 1 when
+it doesn't, 2 on missing or malformed input: a missing run, no held-out case left, or a run that fetched
+from the network in a case without a "network_checked" note in cases.json.
 
 The bar: across all cases, with every run grading each known defect by the best grade any of that run's
 reviewers got (caught 1, partial 0.5), the candidate must
@@ -85,6 +86,10 @@ def main():
     cases = [c for c in all_cases if not c.get("excluded")]
     if not cases:
         fail("no cases left to tally")
+    if not any(c["role"] == "held-out" for c in cases):
+        fail("no held-out case left; the verdict would only show that the change fits the cases it was written from")
+    # Each side's reviewers for a tier: every rep must have a run for each of them.
+    tiers = {s: load(rd / "skills" / s / "crucible-review" / "reviewers.json")["tiers"] for s in SIDES}
     # score[side][case] = total over reps; noise[side][case] = not-real findings over every reviewer
     score = {s: defaultdict(float) for s in SIDES}
     noise = {s: defaultdict(int) for s in SIDES}
@@ -101,13 +106,19 @@ def main():
         if missing:
             fail(f"case {cid}: no grades for {', '.join(sorted(missing))}")
         best = defaultdict(dict)   # (side, rep) -> {gt: best score}
+        profiles = defaultdict(set)   # (side, rep) -> profiles that ran
         gts = set()
         for label, m in labels.items():
             g = grades[label]
             side, rep, prof = m["side"], m["rep"], m["profile"]
             if m.get("network"):
-                network.append(f"{cid} {side}-r{rep}-{prof}: {m['network'][0][:100]}")
+                if not c.get("network_checked"):
+                    fail(f"case {cid}: run {side}-r{rep}-{prof} fetched from the network ({m['network'][0][:100]}). "
+                         "Check what it fetched: rerun or exclude the case if it could see the PR or later commits, "
+                         "or add \"network_checked\": \"<what it fetched>\" to the case in cases.json")
+                network.append(f"{cid} {side}-r{rep}-{prof}: {c['network_checked']}")
             reps[side][cid].add(rep)
+            profiles[(side, rep)].add(prof)
             for gt, grade in g.get("grades", {}).items():
                 if grade not in SCORE:
                     fail(f"case {cid} run {label}: grade '{grade}' for {gt} isn't caught, partial or missed")
@@ -122,6 +133,11 @@ def main():
         gt_count[cid] = len(gts)
         for (side, rep), d in best.items():
             score[side][cid] += sum(d.values())
+        for (side, rep), have in profiles.items():
+            want = set(tiers[side].get(c["tier"], {}).get("claude", []))
+            if have != want:
+                fail(f"case {cid}: {side} rep {rep} has runs for {sorted(have)}, but the {c['tier']} tier runs "
+                     f"{sorted(want)}; rerun the missing ones")
         if reps["baseline"][cid] != reps["candidate"][cid]:
             fail(f"case {cid}: the sides have different runs ({sorted(reps['baseline'][cid])} vs "
                  f"{sorted(reps['candidate'][cid])}); rerun the missing ones")
@@ -137,43 +153,47 @@ def main():
     }
     passed = all(checks.values())
 
-    print("| Case | Role | Tier | Known defects | Runs | Baseline | Candidate | Not-real (B / C) |")
-    print("| --- | --- | --- | --- | --- | --- | --- | --- |")
+    out = []
+    say = out.append
+    say("| Case | Role | Tier | Known defects | Runs | Baseline | Candidate | Not-real (B / C) |")
+    say("| --- | --- | --- | --- | --- | --- | --- | --- |")
     for c in cases:
         cid = c["id"]
-        print(f"| {c['pr']} | {c['role']} | {c['tier']} | {gt_count[cid]} | {len(reps['baseline'][cid])} | "
+        say(f"| {c['pr']} | {c['role']} | {c['tier']} | {gt_count[cid]} | {len(reps['baseline'][cid])} | "
               f"{score['baseline'][cid]:g} | {score['candidate'][cid]:g} | {noise['baseline'][cid]} / {noise['candidate'][cid]} |")
-    print()
-    print("| Cases | Baseline | Candidate |")
-    print("| --- | --- | --- |")
+    say("")
+    say("| Cases | Baseline | Candidate |")
+    say("| --- | --- | --- |")
     for role in ("inspiring", "held-out", "clean"):
         ids = [c["id"] for c in cases if c["role"] == role]
         if ids:
-            print(f"| {role} ({len(ids)}) | {sum(score['baseline'][i] for i in ids):g} | {sum(score['candidate'][i] for i in ids):g} |")
-    print(f"| all | {tot['baseline']:g} | {tot['candidate']:g} |")
-    print()
-    print("| Reviewer | Side | Catches |")
-    print("| --- | --- | --- |")
+            say(f"| {role} ({len(ids)}) | {sum(score['baseline'][i] for i in ids):g} | {sum(score['candidate'][i] for i in ids):g} |")
+    say(f"| all | {tot['baseline']:g} | {tot['candidate']:g} |")
+    say("")
+    say("| Reviewer | Side | Catches |")
+    say("| --- | --- | --- |")
     for (side, prof), v in sorted(per_reviewer.items(), key=lambda kv: (kv[0][1], kv[0][0])):
-        print(f"| {prof} | {side} | {v:g} |")
-    print()
-    print("| Side | Runs | Avg minutes per run | Claude cost (USD) | Codex tokens |")
-    print("| --- | --- | --- | --- | --- |")
+        say(f"| {prof} | {side} | {v:g} |")
+    say("")
+    say("| Side | Runs | Avg minutes per run | Claude cost (USD) | Codex tokens |")
+    say("| --- | --- | --- | --- | --- |")
     for s in SIDES:
         usd, tok, secs, n = cost[s]
-        print(f"| {s} | {n} | {secs / 60 / max(n, 1):.1f} | {usd:.2f} | {tok} |")
-    print()
+        say(f"| {s} | {n} | {secs / 60 / max(n, 1):.1f} | {usd:.2f} | {tok} |")
+    say("")
     for n in network:
-        print(f"- fetched from the network, check for leaks: {n}")
+        say(f"- fetched from the network, checked: {n}")
     for c in all_cases:
         if c.get("excluded"):
-            print(f"- excluded: {c['pr']} ({c.get('excluded')})")
+            say(f"- excluded: {c['pr']} ({c.get('excluded')})")
     for name, ok in checks.items():
-        print(f"- {'PASS' if ok else 'FAIL'}: {name}")
+        say(f"- {'PASS' if ok else 'FAIL'}: {name}")
     if worse:
-        print(f"  lower on: {', '.join(worse)}")
-    print(f"\nVerdict: {'the candidate passes' if passed else 'the candidate does not pass'} "
+        say(f"  lower on: {', '.join(worse)}")
+    say(f"\nVerdict: {'the candidate passes' if passed else 'the candidate does not pass'} "
           f"({tot['baseline']:g} -> {tot['candidate']:g} caught; not-real {nz['baseline']} -> {nz['candidate']}, limit {noise_limit:g})")
+    (rd / "tally.md").write_text("\n".join(out) + "\n")
+    print("\n".join(out))
     sys.exit(0 if passed else 1)
 
 

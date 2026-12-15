@@ -86,7 +86,8 @@ jq -c '
      commits_after_open: ($after | length),
      referenced_by: [.timelineItems.nodes[].source.url // empty | select(test("/pull/"))],
      closely_reviewed: (($hrc | length) > 0 or any($hr[]; (.body // "") != "")),
-     signals: (([$hr[] | select(.state == "CHANGES_REQUESTED")] | length) + ($hrc | length) + ($hc | length) + ($after | length))}' \
+     signals: (([$hr[] | select(.state == "CHANGES_REQUESTED" or (.body // "") != "")] | length)
+               + ($hrc | length) + ($hc | length) + ($after | length))}' \
   "$raw" | jq -sc 'unique_by(.url)[]' >"$out/prs.jsonl"
 
 echo "$(wc -l <"$out/prs.jsonl") crucible-pr PRs in $org from $since to $until (with signals: $(jq -s '[.[] | select(.signals > 0)] | length' "$out/prs.jsonl"))"
