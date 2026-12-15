@@ -140,3 +140,16 @@ jq -e '.launch.ApiConfig.Profile == "lab"' "$app/appsettings.Development.json" >
 if grep -Fq fake-password "$log"; then fail 'Credential was exposed'; fi
 printf 'abc\n' | expect_failure guided sddc --profile ../escape
 printf 'PASS: sddc writes the sandbox settings for the developer id\n'
+
+# 7. sddc keeps a pool typed at the prompt, and selects the profile only once the sandbox settings are written.
+fixture
+printf 'abc\nvc.test\ndev@sddc.test\nfake-password\n\nDC/Cl/MyPool\n' |
+    SDDC_CONSOLE_HOST=proxy.test guided sddc --profile lab > "$log" 2>&1 || fail "sddc setup with a typed pool failed: $(cat "$log")"
+equal "$(conf_value "$config/local/lab/topomojo.conf" Pod__PoolPath)" DC/Cl/MyPool 'TopoMojo did not get the typed pool'
+grep -Fq 'export SDDC_POOL=DC/Cl/MyPool' "$log" || fail "sddc did not say to export the typed pool: $(cat "$log")"
+fixture
+printf 'abc\nvc.test\ndev@sddc.test\nfake-password\n\n\n' |
+    SDDC_CONSOLE_HOST='proxy.test/x' guided sddc --profile lab > "$log" 2>&1 && fail 'sddc setup took a bad console proxy'
+if jq -e '.launch.ApiConfig.Profile == "lab"' "$app/appsettings.Development.json" >/dev/null 2>&1; then fail 'sddc selected a profile whose sandbox settings failed'; fi
+grep -Fq 'the profile is not selected' "$log" || fail "sddc did not say the profile is not selected: $(cat "$log")"
+printf 'PASS: sddc keeps a typed pool, and leaves the profile unselected when its sandbox settings fail\n'

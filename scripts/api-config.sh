@@ -255,7 +255,7 @@ api_configure() {
         printf 'Existing profile: %s\n' "$directory"
         api_choose 'Keep files or regenerate from templates (backs up existing files)' keep keep regenerate cancel
         case $API_ANSWER in
-            keep) api_toggle "$profile"; return ;;
+            keep) [[ -n ${API_NO_TOGGLE:-} ]] || api_toggle "$profile"; return ;;
             cancel) api_die 'Setup cancelled; existing files were kept.' ;;
             regenerate) regenerate=true ;;
         esac
@@ -279,6 +279,7 @@ api_configure() {
         api_prompt 'vCenter password' '' true; password=$API_ANSWER
         api_prompt 'Datastore name' "${API_DEFAULT_DATASTORE:-datastore1}" false datastore; datastore=$API_ANSWER
         api_prompt 'Pool path (Datacenter/Cluster[/ResourcePool])' "${API_DEFAULT_POOL:-Datacenter/Cluster}" false pool; pool=$API_ANSWER
+        API_LAST_POOL=$pool
         remainder=${pool#*/}
         API_REPLACEMENTS=(
             ['<vcenter-host>']="$host" ['<username>']="$username" ['<password>']="$password"
@@ -288,7 +289,7 @@ api_configure() {
         if [[ $remainder == */* ]]; then API_REPLACEMENTS['<resource-pool>']=${remainder#*/}; fi
     fi
     api_initialize "$template" "$profile" "$regenerate"
-    api_toggle "$profile"
+    [[ -n ${API_NO_TOGGLE:-} ]] || api_toggle "$profile"
     printf 'Advanced settings can be edited in %s/*.conf.\n' "$directory"
     if [[ $template == vsphere ]]; then
         printf 'ISO uploads use /mnt/isos. Ensure the matching NFS mount is available, or edit the upload settings.\n'
@@ -299,7 +300,7 @@ api_configure() {
 # writes the settings derived from the developer id (TopoMojo tenant, pool, stores) and the console proxy. Those live
 # in that script, next to the preflight checks that enforce them.
 api_configure_sddc() {
-    local profile=$1 id=${SDDC_DEV_ID:-}
+    local profile=$1 id=${SDDC_DEV_ID:-} pool default
     api_name "$profile" && [[ $profile != remove ]] || api_die 'Invalid or reserved profile name.'
     while true; do
         api_ask 'Developer id (your initials, 2-4 lowercase letters; every sandbox name carries it)' "$id" false
@@ -307,11 +308,20 @@ api_configure_sddc() {
         printf 'Enter 2-4 lowercase letters.\n'
     done
     id=$API_ANSWER
-    # the sandbox pool setup-crucible-sddc.sh uses by default; your own login, not a shared admin
-    API_DEFAULT_VC_USER='' API_DEFAULT_DATASTORE=WorkloadDatastore \
-        API_DEFAULT_POOL=${SDDC_POOL:-SDDC-Datacenter/Cluster-1/CMU-Testing} api_configure vsphere "$profile"
-    SDDC_DEV_ID=$id bash "$API_SCRIPT_DIR/setup-crucible-sddc.sh" profile "$profile" ||
-        api_die "The SDDC settings were not all written; fix the error above, then run: SDDC_DEV_ID=$id ./scripts/setup-crucible-sddc.sh profile $profile"
+    # the sandbox pool comes from setup-crucible-sddc.sh, so the two scripts can't disagree on it
+    default=$(sed -n 's/^DEFAULT_SDDC_POOL="\(.*\)"$/\1/p' "$API_SCRIPT_DIR/setup-crucible-sddc.sh")
+    [[ -n $default ]] || api_die 'Could not read DEFAULT_SDDC_POOL from setup-crucible-sddc.sh.'
+    # your own login, not a shared admin. The profile is selected only once the sandbox settings are written, so a
+    # failure here never leaves a selected profile that points at the shared TopoMojo tenant and stores.
+    API_LAST_POOL=''
+    API_NO_TOGGLE=1 API_DEFAULT_VC_USER='' API_DEFAULT_DATASTORE=WorkloadDatastore \
+        API_DEFAULT_POOL=${SDDC_POOL:-$default} api_configure vsphere "$profile"
+    pool=${API_LAST_POOL:-${SDDC_POOL:-$default}}
+    SDDC_DEV_ID=$id SDDC_POOL=$pool bash "$API_SCRIPT_DIR/setup-crucible-sddc.sh" profile "$profile" ||
+        api_die "The SDDC settings were not all written, and the profile is not selected; fix the error above, then run: SDDC_DEV_ID=$id SDDC_POOL=$pool ./scripts/setup-crucible-sddc.sh profile $profile, then select it with ./scripts/configure-hypervisors.sh"
+    api_toggle "$profile"
+    # setup-crucible-sddc.sh reads the pool from SDDC_POOL, not the profile
+    [[ $pool == "$default" ]] || printf 'Your pool is not the default: export SDDC_POOL=%s before every setup-crucible-sddc.sh run.\n' "$pool"
 }
 
 api_menu() {
