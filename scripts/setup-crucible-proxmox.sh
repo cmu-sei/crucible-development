@@ -1503,10 +1503,19 @@ create_desktop_template() {
         return 0
     fi
 
-    # Only a finished template is kept: a build that failed part-way leaves a plain VM, which is rebuilt.
-    if ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" "qm config $DESKTOP_PROXMOX_ID 2>/dev/null | grep -q '^template: 1'"; then
-        log_info "Desktop template VM $DESKTOP_PROXMOX_ID already exists, skipping"
-        return 0
+    # A build that failed part-way leaves a plain VM with the template's name; only that is rebuilt (the build
+    # destroys what is at the ID first). A finished template, or any other VM at the ID, is left alone.
+    local existing
+    existing=$(ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" "qm config $DESKTOP_PROXMOX_ID 2>/dev/null | grep -E '^(name|template):'" || true)
+    if [ -n "$existing" ]; then
+        if grep -q '^template: 1' <<< "$existing"; then
+            log_info "Desktop template VM $DESKTOP_PROXMOX_ID already exists, skipping"
+            return 0
+        elif ! grep -qx 'name: debian-desktop-template' <<< "$existing"; then
+            log_warning "VM $DESKTOP_PROXMOX_ID is not debian-desktop-template; leaving it alone and skipping the desktop template"
+            return 0
+        fi
+        log_warning "VM $DESKTOP_PROXMOX_ID is an unfinished debian-desktop-template from a failed run; rebuilding it"
     fi
 
     { debian_template_lib; cat << 'VMEOF'; } | ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" \
@@ -1611,10 +1620,19 @@ create_router_template() {
         return 0
     fi
 
-    # Only a finished template is kept: a build that failed part-way leaves a plain VM, which is rebuilt.
-    if ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" "qm config $ROUTER_PROXMOX_ID 2>/dev/null | grep -q '^template: 1'"; then
-        log_info "Router template VM $ROUTER_PROXMOX_ID already exists, skipping"
-        return 0
+    # A build that failed part-way leaves a plain VM with the template's name; only that is rebuilt (the build
+    # destroys what is at the ID first). A finished template, or any other VM at the ID, is left alone.
+    local existing
+    existing=$(ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" "qm config $ROUTER_PROXMOX_ID 2>/dev/null | grep -E '^(name|template):'" || true)
+    if [ -n "$existing" ]; then
+        if grep -q '^template: 1' <<< "$existing"; then
+            log_info "Router template VM $ROUTER_PROXMOX_ID already exists, skipping"
+            return 0
+        elif ! grep -qx 'name: debian-router-template' <<< "$existing"; then
+            log_warning "VM $ROUTER_PROXMOX_ID is not debian-router-template; leaving it alone and skipping the router template"
+            return 0
+        fi
+        log_warning "VM $ROUTER_PROXMOX_ID is an unfinished debian-router-template from a failed run; rebuilding it"
     fi
 
     { debian_template_lib; cat << 'VMEOF'; } | ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" \
