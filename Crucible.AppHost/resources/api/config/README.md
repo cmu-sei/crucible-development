@@ -237,6 +237,17 @@ Moodle `mod_topomojo` activity. Setup copies the ISO into TopoMojo's public ISO 
 copy. `clean` deletes the workspace, with its gamespace VMs, and then the template, but only
 the ones this machine's setup created and only while they keep their names.
 
+The seed VMs, all in the Player view:
+
+| VM | For |
+|----|-----|
+| `crucible-test-<id>-tinycore` | quick console and deploy tests |
+| `crucible-test-<id>-debian` | a Debian 13 live Xfce desktop, for console mouse and display tests (`SDDC_DEBIAN=0` skips it) |
+| `crucible-test-<id>-ubuntu` | the Ubuntu 24.04 cloud image with VMware Tools, for Player VM API tasks: guest commands and file transfers log in as `ubuntu` / `password` about a minute after boot |
+
+Ubuntu has no network, and its disk is streamed to an ESXi host, so it needs the same host
+access as file transfers (see the proxy above); without it, setup warns and skips it.
+
 Two machines that use the same `SDDC_DEV_ID` share that developer's sandbox. Only the
 machine whose setup created a VM can remove it; setup on the other uses it and warns.
 

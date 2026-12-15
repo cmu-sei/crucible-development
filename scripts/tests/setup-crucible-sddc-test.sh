@@ -16,6 +16,7 @@ FAKE="$WORK/fake"; mkdir -p "$FAKE/bin"
 cat > "$FAKE/bin/govc" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE/log"
+[[ -z "${HTTPS_PROXY:-}" ]] || printf '%s proxy=%s no=%s\n' "$1" "$HTTPS_PROXY" "${NO_PROXY:-}" >> "$FAKE/proxy.log"
 cmd=$1; shift
 last=${*: -1}; name=${last##*/}
 case "$cmd" in
@@ -32,8 +33,11 @@ case "$cmd" in
     datastore.rm) rc=${FAKE_RM_RC:-0}; [[ $rc == 0 ]] && rm -f "$FAKE/ds/$3"; exit "$rc" ;;
     datastore.ls) [[ -n "${FAKE_LS_ERR:-}" ]] && { echo "govc: connection refused" >&2; exit 1; }
         [[ -e "$FAKE/ds/$3" ]] && { echo "${3##*/}"; exit 0; }; echo "govc: file [ds] $3 was not found" >&2; exit 1 ;;
-    import.spec) echo '{}' ;;
-    import.ova) exit 1 ;;
+    import.spec) cp "$1" "$FAKE/imported.ovf" 2>/dev/null
+        echo '{"NetworkMapping":[{"Name":"VM Network","Network":""}],"PropertyMapping":[{"Key":"instance-id","Value":"id-ovf"},{"Key":"hostname","Value":"ubuntuguest"},{"Key":"user-data","Value":""},{"Key":"password","Value":""}],"PowerOn":true}' ;;
+    import.ovf) [[ -n "${FAKE_IMPORT_FAIL:-}" ]] && exit 1
+        n=""; p=""; for a in "$@"; do [[ "$p" == -name ]] && n=$a; p=$a; done
+        touch "$FAKE/vm-$n"; echo "4230BBBB-0000-0000-0000-000000000001" > "$FAKE/$n.config.uuid"; exit 0 ;;
     *) echo "fake govc: unexpected $cmd" >&2; exit 2 ;;
 esac
 EOF
@@ -526,6 +530,57 @@ reset_fake; mkdir -p "$WORK/cache"; echo iso > "$WORK/cache/TinyCore-15.0.iso"
 out=$(run 'state_init; check_state_target setup; verify_pinned_sha256() { :; }; fetch() { :; }; seed_debian() { echo SEEDED; }; build_sandbox' || true)
 [[ "$out" != *SEEDED* ]] || fail "SDDC_DEBIAN=0 still seeded Debian"
 pass "setup seeds a Debian live Xfce VM from the ISO SHA256SUMS names, records it for clean, skips it with a warning when none is listed, and SDDC_DEBIAN=0 skips it"
+
+# ---------------------------------------------------------------- Ubuntu
+# a small OVF like the cloud image's: a network section, a disk Item and an Ethernet Item
+ovf_sample() { printf '%s\n' '<Envelope>' '  <NetworkSection>' '    <Network ovf:name="VM Network"/>' '  </NetworkSection>' \
+    '  <VirtualHardwareSection ovf:transport="iso">' '      <Item>' '        <rasd:ResourceType>17</rasd:ResourceType>' '      </Item>' \
+    '      <Item ovf:required="false">' '        <rasd:Connection>VM Network</rasd:Connection>' '        <rasd:ResourceType>10</rasd:ResourceType>' \
+    '      </Item>' '  </VirtualHardwareSection>' '</Envelope>'; }
+ovf_sample > "$WORK/s.ovf"
+out=$(run "drop_ovf_nic '$WORK/s.ovf'")
+[[ "$out" != *NetworkSection* && "$out" != *"ResourceType>10<"* && "$out" == *"ResourceType>17<"* && "$out" == *"</VirtualHardwareSection>"* ]] ||
+    fail "drop_ovf_nic did not drop only the network section and the Ethernet Item: $out"
+pass "the OVF loses its network section and Ethernet Item, and keeps every other Item"
+
+# a cached OVA holding that descriptor, a manifest and a disk
+ubuntu_ova() { mkdir -p "$WORK/ova" "$WORK/cache"; ovf_sample > "$WORK/ova/u.ovf"; echo sums > "$WORK/ova/u.mf"; echo disk > "$WORK/ova/u.vmdk"
+    tar -cf "$WORK/cache/ubuntu-24.04-server-cloudimg-amd64.ova" -C "$WORK/ova" u.ovf u.mf u.vmdk; }
+reset_fake; ubuntu_ova; rm -f "$FAKE/proxy.log"
+printf 'HTTPS_PROXY=socks5://gw.example:1080\nNO_PROXY=localhost\n' >> "$PROFILE/player-vm-api.conf"
+out=$(run 'state_init; check_state_target setup; verify_sha256() { :; }; seed_ubuntu') || fail "seeding Ubuntu failed: $out"
+opts="$WORK/cache/ubuntu-import-options.json"
+jq -e '.NetworkMapping == [] and .PowerOn == false and .MarkAsTemplate == false and .Name == "crucible-test-xyz-ubuntu"
+    and (.PropertyMapping[] | select(.Key == "hostname") | .Value) == "crucible-test-xyz-ubuntu"' "$opts" >/dev/null || fail "the import options are wrong: $(cat "$opts")"
+ud=$(jq -r '.PropertyMapping[] | select(.Key == "user-data") | .Value' "$opts" | base64 -d)
+[[ "$ud" == "#cloud-config"* && "$ud" == *"expire: false"* && "$ud" == *"{name: ubuntu, password: password, type: text}"* ]] || fail "the cloud-init user-data does not set a lasting login: $ud"
+grep -q NetworkSection "$FAKE/imported.ovf" && fail "the imported OVF still has its network"
+[[ ! -e "$WORK/cache/ubuntu-ovf/u.mf" && ! -e "$WORK/cache/ubuntu-ovf/u.ovf" && -e "$WORK/cache/ubuntu-ovf/u.vmdk" ]] || fail "the manifest or the original descriptor was kept: $(ls "$WORK/cache/ubuntu-ovf")"
+grep -qE "^import.ovf -options $opts -pool /DC/host/Cl/Resources/Pool -ds ds -folder /SDDC-Datacenter/vm/Workloads/crucible-dev-xyz -name crucible-test-xyz-ubuntu $WORK/cache/ubuntu-ovf/ubuntu.ovf$" "$FAKE/log" ||
+    fail "Ubuntu was not imported into the sandbox: $(cat "$FAKE/log")"
+grep -q '^vm.power -on /SDDC-Datacenter/vm/Workloads/crucible-dev-xyz/crucible-test-xyz-ubuntu' "$FAKE/log" || fail "Ubuntu was not powered on: $(cat "$FAKE/log")"
+grep -q 'markastemplate' "$FAKE/log" && fail "Ubuntu was still marked as a template"
+jq -e 'any(.vms[]; .name == "crucible-test-xyz-ubuntu" and .uuid)' "$WORK/state.json" >/dev/null || fail "Ubuntu was not recorded for clean: $(cat "$WORK/state.json")"
+grep -q '^import.ovf proxy=socks5://gw.example:1080 no=localhost$' "$FAKE/proxy.log" || fail "the disk import did not go through the profile's proxy: $(cat "$FAKE/proxy.log" 2>/dev/null)"
+sed -i '/PROXY=/d' "$PROFILE/player-vm-api.conf"
+pass "setup imports Ubuntu without its NIC, with a cloud-init login that doesn't expire, through the profile's proxy, powers it on and records it"
+
+reset_fake; ubuntu_ova
+out=$(FAKE_IMPORT_FAIL=1 run 'state_init; check_state_target setup; verify_sha256() { :; }; seed_ubuntu; echo DONE') || true
+[[ "$out" == *DONE* && "$out" == *"crucible-test-xyz-ubuntu was not imported"*SDDC_HOST_PROXY* ]] && ! grep -q '^vm.power' "$FAKE/log" ||
+    fail "a failed Ubuntu import did not warn and skip: $out"
+reset_fake; ubuntu_ova; touch "$FAKE/vm-crucible-test-xyz-ubuntu"; echo true > "$FAKE/crucible-test-xyz-ubuntu.config.template"
+out=$(run 'state_init; check_state_target setup; verify_sha256() { :; }; seed_ubuntu; echo DONE') || true
+[[ "$out" == *DONE* && "$out" == *"is a template from an older setup"* ]] && ! grep -qE '^(import.ovf|vm.power)' "$FAKE/log" ||
+    fail "an old Ubuntu template was not left alone with a warning: $out"
+rm -f "$FAKE/crucible-test-xyz-ubuntu.config.template"
+pass "a failed Ubuntu import only warns, and a template left by an older setup is not powered on"
+
+reset_fake; for v in tinycore ubuntu; do touch "$FAKE/vm-crucible-test-xyz-$v"; echo "4230CCCC-0000-0000-0000-00000000000${#v}" > "$FAKE/crucible-test-xyz-$v.config.uuid"; done
+out=$(run 'state_init; get_token() { :; }; ensure_view() { VIEW_ID=v; }; ensure_team() { :; }; ensure_vm_app() { :; }; register_vm() { echo "REG $1 $2"; }; register_player')
+[[ "$out" == *"REG crucible-test-xyz-tinycore "* && "$out" == *"REG crucible-test-xyz-ubuntu 4230cccc-"* && "$out" != *debian* ]] ||
+    fail "Player registration did not take Ubuntu, or took a Debian VM that isn't there: $out"
+pass "Player registers the Ubuntu VM with TinyCore, and skips seed VMs that don't exist"
 
 # ---------------------------------------------------------------- Player VM app
 # vm_app <team instances json> <view apps json>: run ensure_vm_app against canned Player answers; writes go to the log

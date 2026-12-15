@@ -45,7 +45,9 @@
 #
 # Seed content (public images, checksums verified; TinyCore's is pinned here):
 #   crucible-test-<id>-tinycore   TinyCore ISO (24 MB) on a small VM: fast console/deploy tests
-#   crucible-test-<id>-ubuntu     Ubuntu 24.04 cloud image OVA, marked as a template: OVA import/clone tests
+#   crucible-test-<id>-ubuntu     Ubuntu 24.04 cloud image, running, with VMware Tools and the login ubuntu/password (set by
+#                            cloud-init), so Player VM API tasks (guest commands, file transfers) work on it as seeded.
+#                            Its disk is streamed to an ESXi host, so the hosts must be reachable (see SDDC_HOST_PROXY).
 #   TopoMojo                 a stock template crucible-test-<id>-tinycore-topomojo-<env> (the TinyCore ISO, no disk, no NIC) linked
 #                            into the workspace "crucible-test-<id> SDDC lab (<env>)". Launching that workspace, from TopoMojo
 #                            or a Moodle mod_topomojo activity, deploys a VM into the sandbox pool. The template has no
@@ -231,6 +233,9 @@ govc_run() { # runs govc with the profile login; the password is not echoed or l
     # environment, never the command line, so process listings don't show the password.
     (
         while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep '^GOVC_' || true)
+        # disk imports stream to an ESXi host, so govc goes through the same proxy as player-vm-api, when it has one
+        local proxy; proxy=$(conf_get "$f" HTTPS_PROXY)
+        if [[ -n "$proxy" ]]; then export HTTPS_PROXY="$proxy" NO_PROXY; NO_PROXY=$(conf_get "$f" NO_PROXY); fi
         GOVC_URL="https://$VC_HOST/sdk" GOVC_USERNAME="$VC_USER" GOVC_PASSWORD="$pw" GOVC_INSECURE=1 govc "$@"
     )
 }
@@ -821,6 +826,57 @@ seed_debian() {
     if ensure_powered_on "$NAME_DEBIAN"; then ok "$NAME_DEBIAN ready (boots to the live desktop)"; fi
 }
 
+# Ubuntu cloud image: the one seed VM with VMware Tools, so Player VM API tasks run on it with no manual step. The OVA's
+# NIC is dropped before import: the sandbox network "none" is on no host, which vm.create accepts but an OVF import
+# refuses, and tasks need no network. cloud-init sets the login from user-data, never expiring it: a guest operation
+# can't change an expired password. The password is fixed and public, like the other dev VMs', and the VM is on no
+# network.
+UBUNTU_USER=ubuntu UBUNTU_PASSWORD=password
+seed_ubuntu() {
+    local ova="$CACHE_DIR/$UBUNTU_OVA" dir="$CACHE_DIR/ubuntu-ovf" opts="$CACHE_DIR/ubuntu-import-options.json" ovf ud
+    fetch "$UBUNTU_BASE/$UBUNTU_OVA" "$ova"; [[ -s "$ova" ]] && verify_sha256 "$ova" "$UBUNTU_BASE/SHA256SUMS" "$UBUNTU_OVA" "$UBUNTU_BASE/$UBUNTU_OVA"
+    if vm_exists "$NAME_UBUNTU"; then
+        warn_unowned "$NAME_UBUNTU"
+        if [[ "$(vm_prop "$NAME_UBUNTU" config.template)" == true ]]; then
+            warn "$NAME_UBUNTU is a template from an older setup; run clean, then setup, to replace it with a running VM"
+            return 0
+        fi
+    else
+        ovf="$dir/ubuntu.ovf"
+        if [[ $DRY_RUN -eq 0 ]]; then
+            rm -rf "$dir"; mkdir -p "$dir"
+            tar -xf "$ova" -C "$dir" || { warn "could not unpack $UBUNTU_OVA; skipped $NAME_UBUNTU"; return 0; }
+            # the manifest no longer matches once the descriptor is edited, and govc checks it when present
+            rm -f "$dir"/*.mf
+            local orig; orig=$(ls "$dir"/*.ovf)
+            [[ $(wc -l <<< "$orig") == 1 ]] || { warn "$UBUNTU_OVA does not hold one OVF descriptor; skipped $NAME_UBUNTU"; return 0; }
+            drop_ovf_nic "$orig" > "$ovf" && rm -f "$orig"
+            ud=$(printf '#cloud-config\nchpasswd:\n  expire: false\n  users:\n    - {name: %s, password: %s, type: text}\n' \
+                "$UBUNTU_USER" "$UBUNTU_PASSWORD" | base64 -w0)
+            govc_run import.spec "$ovf" | jq --arg n "$NAME_UBUNTU" --arg ud "$ud" '.NetworkMapping = [] | .PowerOn = false
+                | .MarkAsTemplate = false | .Name = $n
+                | .PropertyMapping |= map(if .Key == "user-data" then .Value = $ud
+                    elif .Key == "hostname" or .Key == "instance-id" then .Value = $n else . end)' > "$opts"
+        fi
+        if vc_write "$NAME_UBUNTU" import.ovf -options "$opts" -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" -name "$NAME_UBUNTU" "$ovf"; then
+            record_vm "$NAME_UBUNTU"
+        else
+            warn "$NAME_UBUNTU was not imported; its disk goes to an ESXi host, so check preflight's ESXi line (SDDC_HOST_PROXY); skipped"
+            return 0
+        fi
+    fi
+    if ensure_powered_on "$NAME_UBUNTU"; then ok "$NAME_UBUNTU ready (tasks log in as $UBUNTU_USER/$UBUNTU_PASSWORD about a minute after boot, once cloud-init sets it)"; fi
+}
+
+# drop_ovf_nic <ovf>: prints the descriptor without its NetworkSection and its Ethernet Item (rasd:ResourceType 10)
+drop_ovf_nic() {
+    awk '/<NetworkSection[ >]/ { skip = 1 } skip { if (/<\/NetworkSection>/) skip = 0; next }
+         /<Item[ >]/ { buf = $0 "\n"; initem = 1; nic = 0; next }
+         initem { buf = buf $0 "\n"; if (/<rasd:ResourceType>10<\/rasd:ResourceType>/) nic = 1
+                  if (/<\/Item>/) { initem = 0; if (!nic) printf "%s", buf } ; next }
+         { print }' "$1"
+}
+
 build_sandbox() {
     printf '\nSandbox in %s\n' "$SDDC_POOL"
     vc_write "$SDDC_DS_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_DS_DIR"
@@ -860,27 +916,7 @@ build_sandbox() {
 
     [[ "$SDDC_DEBIAN" == 0 ]] || seed_debian
 
-    # Ubuntu: OVA import, marked as a template
-    local ova="$CACHE_DIR/$UBUNTU_OVA"
-    fetch "$UBUNTU_BASE/$UBUNTU_OVA" "$ova"; [[ -s "$ova" ]] && verify_sha256 "$ova" "$UBUNTU_BASE/SHA256SUMS" "$UBUNTU_OVA" "$UBUNTU_BASE/$UBUNTU_OVA"
-    if ! vm_exists "$NAME_UBUNTU"; then
-        local opts="$CACHE_DIR/ubuntu-import-options.json"
-        if [[ $DRY_RUN -eq 0 ]]; then
-            govc_run import.spec "$ova" | jq --arg n "$SDDC_VM_NETWORK" '(.NetworkMapping[]?.Network) = $n | .PowerOn = false | .MarkAsTemplate = false' > "$opts"
-        fi
-        # The OVA's NIC needs a network every host can see; a failed import is a warning, not a stop, because the
-        # TinyCore VM is enough for console and firmware tests. Set SDDC_VM_NETWORK to a network the hosts share.
-        if vc_write "$NAME_UBUNTU" import.ova -options "$opts" -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" -name "$NAME_UBUNTU" "$ova"; then
-            record_vm "$NAME_UBUNTU"
-            vc_write "$NAME_UBUNTU" vm.markastemplate "$SDDC_VM_FOLDER/$NAME_UBUNTU"
-            ok "$NAME_UBUNTU ready (template)"
-        else
-            warn "$NAME_UBUNTU was not imported (network '$SDDC_VM_NETWORK' is not usable by the hosts); skipped"
-        fi
-    else
-        warn_unowned "$NAME_UBUNTU"
-        ok "$NAME_UBUNTU ready (template)"
-    fi
+    seed_ubuntu
 }
 
 # ------------------------------------------------------------
@@ -974,10 +1010,10 @@ register_player() {
     ensure_view; ensure_team; ensure_vm_app
     state_update --arg v "$VIEW_ID" '.viewId=$v'
     local name uuid
-    for name in "$NAME_TINYCORE" "$NAME_DEBIAN"; do   # the Ubuntu template is not a running VM, so only the ISO VMs have consoles
-        # Debian is optional, and its seeding only warns when it fails, so a missing Debian VM is no failure here
-        if [[ "$name" == "$NAME_DEBIAN" ]]; then
-            [[ "$SDDC_DEBIAN" != 0 ]] || continue
+    for name in "$NAME_TINYCORE" "$NAME_DEBIAN" "$NAME_UBUNTU"; do
+        # Debian and Ubuntu seeding only warn when they fail, so a missing VM of theirs is no failure here
+        if [[ "$name" != "$NAME_TINYCORE" ]]; then
+            [[ "$name" != "$NAME_DEBIAN" || "$SDDC_DEBIAN" != 0 ]] || continue
             [[ $DRY_RUN -eq 1 ]] || vm_exists "$name" || continue
         fi
         uuid=$(vm_uuid "$name")
