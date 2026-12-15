@@ -166,8 +166,9 @@ place for anything they hold back.
 In the same AskUserQuestion call, ask a second question: whether to also open docs PRs for the
 releases (step 9). Offer two answers: yes, for every app guide whose repositories get a release,
 or no. Docs are often left out of release work and are hard to catch up later, so recommend yes,
-unless every release is one that changes nothing users see (dependency, CI or test changes
-only).
+unless every release is one that changes nothing users see (CI or test changes, or dependency
+bumps that only affect the build). A bump of `@cmusei/crucible-common` or another library that
+renders UI does change what users see: its top bar, theme, dialogs and landing page.
 
 With `--dry-run`, show the table, list the chart changes step 8 would make and the app guides
 step 9 would document, and stop there.

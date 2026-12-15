@@ -22,6 +22,7 @@
 # Apps: alloy blueprint caster cite gallery player steamfitter topomojo gameboard
 #
 # --to pins the release to document for one repository and adds it to the targets.
+# --ignore-markers treats every guide as having no marker (audit mode only needs the releases).
 # Without --to, a repository's target is its latest application release.
 #
 # Exit status: 0; 2 for a bad target or --to syntax; 3 when something below printed an ERROR: a
@@ -74,12 +75,13 @@ done
 
 usage() { echo "usage: docs-range.sh [--to <Repo>=<tag>]... [all|<app>|<project>.api|<project>.ui|<Repo>]..." >&2; exit 2; }
 
-declare -A want=() pin=()
+declare -A want=() pin=(); ignore_markers=""
 add_repo() { want[$1]=1; }
 while [[ $# -gt 0 ]]; do
   case $1 in
     --to) [[ $# -ge 2 ]] || usage; spec=$2; shift 2 ;;
     --to=*) spec=${1#--to=}; shift ;;
+    --ignore-markers) ignore_markers=1; shift; continue ;;
     -h|--help) usage ;;
     *)
       t=${1,,}; shift
@@ -113,7 +115,7 @@ retry() { # retry <cmd...>: GitHub drops connections now and then; an error must
 clone_state() { # clone_state <repo> <tag>: the local clone against a release tag, for recapture
   local r=$1 tag=$2 clone tsha head branch st dirty untracked ndiff rel state
   clone="$CRUCIBLE_ROOT/${CLONE[$r]}"
-  if [[ ! -d $clone/.git ]]; then echo "  clone: NONE at $clone"; return; fi
+  if [[ ! -e $clone/.git ]]; then echo "  clone: NONE at $clone"; return; fi
   timeout 120 git -C "$clone" fetch origin --tags --quiet 2>/dev/null || echo "  warning: tag fetch failed in $clone"
   tsha=$(git -C "$clone" rev-parse -q --verify "refs/tags/$tag^{commit}")
   if [[ -z $tsha ]]; then echo "  clone: $clone (tag $tag not found locally)"; return; fi
@@ -121,7 +123,7 @@ clone_state() { # clone_state <repo> <tag>: the local clone against a release ta
   branch=$(git -C "$clone" rev-parse --abbrev-ref HEAD)
   if ! st=$(git -C "$clone" status --porcelain --untracked-files=normal) ||
      ! ndiff=$(git -C "$clone" diff --name-only "$tsha" HEAD); then
-    echo "  clone: $clone  ERROR reading its state; don't treat it as ready"; return
+    echo "  clone: $clone  ERROR reading its state; don't treat it as ready"; errors=$((errors + 1)); return
   fi
   dirty=$(grep -vc '^??' <<<"$st"); untracked=$(grep -c '^??' <<<"$st")
   [[ -n $st ]] || dirty=0
@@ -143,8 +145,9 @@ if ! timeout 120 git -C "$DOCS" fetch origin main --quiet 2>/dev/null; then
   echo "error: couldn't fetch origin/main in $DOCS; the markers below may be stale" >&2
   errors=$((errors + 1))
 fi
+prs_failed=""
 if ! prs=$(retry gh pr list -R "$DOCS_GH" --state open -L 200 --json number,title,headRefName,author,isDraft,files); then
-  prs='[]'; echo "warning: couldn't list open PRs in $DOCS_GH after 3 tries" >&2; errors=$((errors + 1))
+  prs='[]'; prs_failed=1; echo "error: couldn't list open PRs in $DOCS_GH after 3 tries" >&2; errors=$((errors + 1))
 fi
 
 for a in "${APPS[@]}"; do
@@ -154,10 +157,17 @@ for a in "${APPS[@]}"; do
 
   echo "=== $a  (guide: docs/$a/index.md, marker: docs-releases/$a.json)"
   marker=""
-  if git -C "$DOCS" cat-file -e "origin/main:docs-releases/$a.json" 2>/dev/null; then
+  if [[ -n $ignore_markers ]]; then
+    echo "marker on origin/main: ignored (--ignore-markers)"
+  elif git -C "$DOCS" cat-file -e "origin/main:docs-releases/$a.json" 2>/dev/null; then
     if ! marker=$(git -C "$DOCS" show "origin/main:docs-releases/$a.json" 2>/dev/null) ||
        ! jq -e 'type == "object" and all(.[]; type == "string" and length > 0)' >/dev/null 2>&1 <<<"$marker"; then
       echo "marker on origin/main: ERROR docs-releases/$a.json isn't a JSON object of release strings. Fix it before documenting $a."
+      errors=$((errors + 1)); echo; continue
+    fi
+    unknown=$(jq -r --arg repos "${APP_REPOS[$a]}" '($repos | split(" ")) as $r | keys[] | select(. as $k | $r | index($k) | not)' <<<"$marker")
+    if [[ -n $unknown ]]; then
+      echo "marker on origin/main: ERROR docs-releases/$a.json has keys that aren't $a repositories: $(tr '\n' ' ' <<<"$unknown")(expected: ${APP_REPOS[$a]}). Fix it before documenting $a."
       errors=$((errors + 1)); echo; continue
     fi
     echo "marker on origin/main: $(jq -c . <<<"$marker")"
@@ -213,7 +223,8 @@ for a in "${APPS[@]}"; do
   open=$(jq -r --arg a "$a" '
     .[] | select(any(.files[]?.path; startswith("docs/\($a)/") or . == "docs-releases/\($a).json"))
     | "  #\(.number) \(.author.login) \(.headRefName)\(if .isDraft then " (draft)" else "" end)\(if any(.files[]?.path; . == "docs-releases/\($a).json") then " [RELEASE-MODE]" else "" end): \(.title)"' <<<"$prs")
-  if [[ -n $open ]]; then echo "open docs PRs touching this guide:"; echo "$open"; else echo "open docs PRs touching this guide: none"; fi
+  if [[ -n $prs_failed ]]; then echo "open docs PRs touching this guide: ERROR, unknown (listing PRs failed; rerun)"; bump ERROR
+  elif [[ -n $open ]]; then echo "open docs PRs touching this guide:"; echo "$open"; else echo "open docs PRs touching this guide: none"; fi
   echo "status: $app_status"
   echo
 done

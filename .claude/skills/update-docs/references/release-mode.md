@@ -233,15 +233,18 @@ are pushed, unless the user wants a recapture, which needs them. Keep them for a
    at the end.
 2. **Aspire must be running** with the guide's API and UI resources healthy (the Aspire MCP
    `list_resources` tool or `aspire describe`). Start or restart it with the aspire-orchestration
-   skill. To launch only the apps you need, set `Launch__AddAllApplications=false` and
-   `Launch__<App>=true` (for example `Launch__Cite=true`) in the environment of `aspire start`.
-   That leaves the user's appsettings alone.
+   skill. Launch the guide's app in prod UI mode, and only that app: set
+   `Launch__AddAllApplications=false` and `Launch__Prod__0=<App>` (for example
+   `Launch__Prod__0=Cite`) in the environment of `aspire start`. That leaves the user's
+   appsettings alone. Don't use `Launch__<App>=true`: it starts the UI in dev mode (`npm start`),
+   which doesn't reinstall packages for the tag's lockfile and may link the user's local
+   Crucible.Common.Ui build (`Launch:LinkCommonUI`).
 3. **Rebuild every UI you'll capture,** whoever changed its checkout and when: delete its `dist/`
    directory and restart its resource. In the default prod UI mode, Aspire serves the built
    `dist/browser` and doesn't rebuild just because the checkout changed, so a clean clone at
-   the tag can still serve a build of `main`. If the AppHost links a local Crucible.Common.Ui
-   build into the UI, turn that off for the capture, so the UI uses the library version its
-   release pins. Wait for healthy resources with `aspire wait <resource>`.
+   the tag can still serve a build of `main`. With `dist/` gone, prod mode runs `npm install`
+   and builds again, against the library versions the tag pins. Wait for healthy resources
+   with `aspire wait <resource>`.
 4. Spawn one **capturer** per guide, with [capturer-brief.md](capturer-brief.md), the UI URL and
    the writer's flagged list. It captures with `scripts/capture.mjs`, swaps the images in under
    versioned names, and commits.

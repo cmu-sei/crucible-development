@@ -14,7 +14,11 @@
 //   "outDir": "/tmp/update-docs/cite/img",
 //   "username": "admin", "password": "admin",     // optional, these are the defaults
 //   "viewport": { "width": 1920, "height": 1080 }, // optional default
-//   "colorScheme": "light",                        // optional: light | dark
+//   "colorScheme": "light",                        // optional: light | dark. Sets only the browser's
+//                                                  // prefers-color-scheme. Crucible UIs take their theme
+//                                                  // from the user's setting, so switch it with a step.
+//   "signIn": "role=button[name='Login']",         // optional: what to click to start sign-in, for apps
+//                                                  // that don't redirect to Keycloak on load
 //   "hide": ["text=/UI \\d+\\.\\d+\\.\\d+/"],      // optional: elements hidden in every shot (dev-only text)
 //   "shots": [
 //     {
@@ -78,6 +82,15 @@ async function login() {
   await page.goto(base, { waitUntil: 'domcontentloaded' });
   // The app redirects to Keycloak from script after it loads, so the first URL proves nothing.
   await page.waitForURL(/\/realms\//, { timeout: 15000 }).catch(() => {});
+  if (!onKeycloak() && spec.signIn) {
+    await page.locator(spec.signIn).first().click({ timeout: 10000 });
+    await page.waitForURL(/\/realms\//, { timeout: 15000 });
+  }
+  if (!onKeycloak()) {
+    // Some apps (Gameboard, TopoMojo) only sign in when asked. Without "signIn" the shots may show
+    // the signed-out app, so say so; the capturer checks every image anyway.
+    console.log(JSON.stringify({ login: 'no-redirect', note: 'never reached Keycloak; set "signIn" if the app needs it', url: page.url() }));
+  }
   if (onKeycloak()) {
     await page.fill('#username', spec.username || 'admin');
     await page.fill('#password', spec.password || 'admin');
@@ -113,6 +126,7 @@ for (const shot of spec.shots) {
       else if (s.wait) await page.locator(s.wait).first().waitFor({ timeout: 15000 });
       else if (s.waitMs) await page.waitForTimeout(s.waitMs);
       else if (s.eval) await page.evaluate(s.eval);
+      else throw new Error(`unknown step ${JSON.stringify(s)} (use click, fill, press, wait, waitMs or eval)`);
       await settle();
     }
     for (const h of spec.hide || []) {

@@ -16,7 +16,9 @@ the release or modified. Code merged after the tag isn't released.
   theme, top bar and shared dialogs. It's at `/mnt/data/crucible/libraries/Crucible.Common.Ui`.
   Read it at the version the UI's `package.json` pins at the tag; its tags are bare versions.
 - **Deployment settings** (`settingsYaml`, `env`, chart values): `/mnt/data/crucible/helm-charts`,
-  on `origin/main`.
+  on `origin/main`. For a release create-releases just published, the chart change may still
+  be on an open helm-charts PR: check `gh pr list -R cmu-sei/helm-charts` and read that branch.
+  A setting that's in neither isn't proof it can't be deployed; ask instead.
 
 Look in all three before deciding a statement has no support.
 

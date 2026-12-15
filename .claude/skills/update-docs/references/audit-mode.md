@@ -32,9 +32,10 @@ and an audit doesn't go through a release's changes.
 
 ## Step 1: Context
 
-**1a. Find the releases.** Run `scripts/docs-range.sh <app>`. For each repository it prints the
+**1a. Find the releases.** Run `scripts/docs-range.sh --ignore-markers <app>`. For each repository it prints the
 latest release (its "target") and the local clone's state against that tag. Those tags are what
-you document. Ignore its baseline and marker lines: they're for release mode.
+you document. `--ignore-markers` skips the release-mode markers, so a bad one doesn't hide the releases. Ignore
+its baseline lines: they're for release mode.
 
 Note which clones are "ahead of", "behind" or "diverged from" their tag, or DIRTY. For those the
 running app isn't the release. Anything you see in it must also be in the code at the tag before
@@ -42,8 +43,9 @@ it goes into the docs.
 
 **1b. Check the app is running.** Call `mcp__aspire__list_resources` and check that the app's API
 and UI resources are `Running` / `Healthy`. If they aren't, ask the user whether to start them
-(with the aspire-orchestration skill; `Launch__AddAllApplications=false` and `Launch__<App>=true`
-start only this app) or to audit from the code alone and skip the screenshot audit.
+(with the aspire-orchestration skill; `Launch__AddAllApplications=false` and
+`Launch__Prod__0=<App>` start only this app, in prod UI mode) or to audit from the code alone and
+skip the screenshot audit.
 
 **1c. Pin the docs base.** Create the worktree now, so the guide you read, the plan you write
 and the edits you make all start from the same commit:

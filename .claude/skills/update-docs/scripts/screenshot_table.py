@@ -73,7 +73,10 @@ def main() -> int:
     ap.add_argument("--repo", default="cmu-sei/crucible", help="owner/name the head commit is pushed to")
     ap.add_argument("--local", metavar="DIR", help="copy images into DIR and link them relatively")
     a = ap.parse_args()
-    base, head = git("rev-parse", a.base).strip(), git("rev-parse", a.head).strip()
+    head = git("rev-parse", a.head).strip()
+    # Compare from where the branch forked, so main's later commits (or a merge of main into the
+    # branch) don't show up as this PR's screenshots.
+    base = git("merge-base", a.base, head).strip()
 
     if not a.local and not git("branch", "-r", "--contains", head).strip():
         print(f"error: {head[:7]} isn't on any remote branch; push it first (or use --local)", file=sys.stderr)

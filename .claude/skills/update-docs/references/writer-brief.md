@@ -31,7 +31,7 @@ against the code, and reviewers will read the PR.
 - Dry run: `<yes|no>`.
 
 The code at the target tag is the truth. Read it with `git -C <clone> show <target>:<path>` and
-`git -C <clone> grep -n '<term>' <target> -- src`, never from the clone's working tree: code after
+`git -C <clone> grep -n '<term>' <target>`, never from the clone's working tree: code after
 the tag isn't released. Everything you read stays in your context for the rest of the run and is
 re-read on every turn, so read what users can see and skip the rest: start from
 `git -C <clone> diff --stat <documented> <target>`, then open only the files whose changes show
@@ -59,7 +59,11 @@ You'll work in phases. Stop after phase 1 and report. You'll get a message for e
      release in the range. They name the PRs and usually say what users see.
    - Commits: `git -C <clone> log --oneline <documented>..<target>`. Read each `(#N)` PR's body
      when the notes don't make its effect clear:
-     `gh pr view N -R cmu-sei/<Repo> --json title,body`. For Dependabot PRs, the title is enough.
+     `gh pr view N -R cmu-sei/<Repo> --json title,body`. For Dependabot PRs the title is enough,
+     except for a library that renders UI or decides behavior, above all
+     `@cmusei/crucible-common`: compare it at the two pinned versions
+     (`git -C /mnt/data/crucible/libraries/Crucible.Common.Ui diff <old> <new>`) and keep what
+     users would see.
    - The code: UI templates, components and `settings.json` show what users see. API controllers,
      permission checks, options classes and `appsettings.json` show behavior, roles and
      settings. The PR body says what was intended; the diff says what shipped.
@@ -101,7 +105,7 @@ You'll work in phases. Stop after phase 1 and report. You'll get a message for e
    entries:
 
    ```bash
-   f=docs-releases/<app>.json; [ -f "$f" ] || echo '{}' > "$f"
+   mkdir -p docs-releases; f=docs-releases/<app>.json; [ -f "$f" ] || echo '{}' > "$f"
    jq -S --arg r '<Repo>' --arg v '<target>' '.[$r] = $v' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
    ```
 
