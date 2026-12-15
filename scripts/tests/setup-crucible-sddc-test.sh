@@ -587,10 +587,10 @@ pass "Player registers the Ubuntu VM with TinyCore, and skips seed VMs that don'
 vm_app() {
     reset_fake
     INST="$1" APPS="$2" run '
-        VIEW_ID=v1; TEAM_ID=t1; PLAYER_API=http://p
+        VIEW_ID=v1; TEAM_ID=t1; PLAYER_API=http://p; VM_UI=http://vm
         api() { API_CODE=200; case "$2" in
             */teams/t1/application-instances) API_BODY=$INST ;;
-            */application-templates) API_BODY='"'"'[{"id":"map","name":"Map","url":"http://vm/views/{viewId}/map?{theme}"},{"id":"plain","name":"Virtual Machines","url":"http://vm/views/{viewId}"},{"id":"themed","name":"Virtual Machines","url":"http://vm/views/{viewId}?{theme}"}]'"'"' ;;
+            */application-templates) API_BODY='"'"'[{"id":"dash","name":"Dashboard","url":"http://dash/views/{viewId}"},{"id":"map","name":"Map","url":"http://vm/views/{viewId}/map?{theme}"},{"id":"plain","name":"Virtual Machines","url":"http://vm/views/{viewId}"},{"id":"themed","name":"Virtual Machines","url":"http://vm/views/{viewId}?{theme}"}]'"'"' ;;
             */views/v1/applications) API_BODY=$APPS ;;
             *) API_CODE=404; API_BODY="" ;; esac; }
         api_write() { printf "api %s %s %s\n" "$1" "$2" "${3:-}" >> "$FAKE/log"; API_CODE=201; API_BODY='"'"'{"id":"new-app"}'"'"'; }
@@ -603,9 +603,11 @@ out=$(vm_app '[]' '[{"id":"have","applicationTemplateId":"themed"}]')
 ! grep -q 'views/v1/applications' "$FAKE/log" && grep -qF '{"applicationId":"have","displayOrder":0}' "$FAKE/log" || fail "an existing VM app was made again or not reused: $(cat "$FAKE/log")"
 out=$(vm_app '[{"url":"http://vm/views/v1/map"}]' '[]')
 grep -qF '{"applicationTemplateId":"themed"}' "$FAKE/log" || fail "a Map app on the team was taken for the VM app: $(cat "$FAKE/log")"
+out=$(vm_app '[{"url":"http://dash/views/v1"}]' '[]')
+grep -qF '{"applicationTemplateId":"themed"}' "$FAKE/log" || fail "a Dashboard app on the team was taken for the VM app: $(cat "$FAKE/log")"
 out=$(vm_app '[{"url":"http://vm/views/v1?{theme}"}]' '[]')
 [[ ! -s "$FAKE/log" && "$out" == *"has the Virtual Machines app"* ]] || fail "a team that has the VM app got another: $out $(cat "$FAKE/log")"
-pass "setup puts a Virtual Machines app (the themed VM template, not the map) on team Admin, reuses one the view has, and adds nothing when the team has it"
+pass "setup puts a Virtual Machines app (the themed VM UI template, not the map or the Dashboard) on team Admin, reuses one the view has, and adds nothing when the team has it"
 
 # ---------------------------------------------------------------- downloads
 want=$(printf new | sha256sum | awk '{print $1}')
