@@ -1380,7 +1380,7 @@ VMEOF
     log_success "TinyCore Linux template created (ID: $TINYCORE_PROXMOX_ID)"
 }
 
-# Remote-side helpers for templates built from the Debian 12 generic cloud image:
+# Remote-side helpers for templates built from the Debian 13 generic cloud image:
 # the image is imported to local-lvm and software is installed into it from the
 # host in a chroot, so a build needs internet on the Proxmox host only, not on
 # vmbr0's guests (the dev host has no DHCP or NAT there). Printed ahead of each
@@ -1392,13 +1392,13 @@ set -e
 export LC_ALL=C
 
 # The generic image, not genericcloud: the cloud kernel leaves out virtio_gpu.
-DEBIAN_IMAGE="debian-12-generic-amd64.qcow2"
-DEBIAN_URL="https://cloud.debian.org/images/cloud/bookworm/latest/${DEBIAN_IMAGE}"
+DEBIAN_IMAGE="debian-13-generic-amd64.qcow2"
+DEBIAN_URL="https://cloud.debian.org/images/cloud/trixie/latest/${DEBIAN_IMAGE}"
 IMAGE_PATH="/var/lib/vz/template/iso/${DEBIAN_IMAGE}"
 
 fetch_debian_image() {
     if [ ! -f "$IMAGE_PATH" ]; then
-        echo "Downloading Debian 12 generic image..."
+        echo "Downloading Debian 13 generic image..."
         # Download beside the target so an interrupted run is not mistaken for the image.
         wget -q --show-progress --progress=dot:giga -O "${IMAGE_PATH}.part" "$DEBIAN_URL" || { rm -f "${IMAGE_PATH}.part"; exit 1; }
         mv "${IMAGE_PATH}.part" "$IMAGE_PATH"
@@ -1487,7 +1487,7 @@ CONF
 LIBEOF
 }
 
-# Debian 12 + XFCE desktop whose console can resize and share the clipboard.
+# Debian 13 + XFCE desktop whose console can resize and share the clipboard.
 # TinyCore/Alpine/Puppy run on the std VGA adapter, which cannot pass a noVNC
 # resize request to the guest, and they have no clipboard agent. This template
 # uses virtio-gpu (QEMU forwards SetDesktopSize to it) and QEMU's VNC clipboard
@@ -1498,7 +1498,7 @@ create_desktop_template() {
     log_step "Creating Debian desktop template (ID: $DESKTOP_PROXMOX_ID)..."
 
     if [ "$DRY_RUN" = "true" ]; then
-        log_info "[DRY RUN] Would create Debian 12 XFCE template (vga virtio,clipboard=vnc, agent 1, 2 GB, 2 cores)"
+        log_info "[DRY RUN] Would create Debian 13 XFCE template (vga virtio,clipboard=vnc, agent 1, 2 GB, 2 cores)"
         return 0
     fi
 
@@ -1586,7 +1586,7 @@ VMEOF
     log_success "Debian desktop template created (ID: $DESKTOP_PROXMOX_ID)"
 }
 
-# Debian 12 router for routed exercise topologies, with nothing to configure per
+# Debian 13 router for routed exercise topologies, with nothing to configure per
 # deploy. It follows the proxmox-router-gateway module's adapter contract:
 #
 #   net0          WAN, renamed "wan". DHCP client only, so it stays unaddressed
@@ -1605,7 +1605,7 @@ create_router_template() {
     log_step "Creating Debian router template (ID: $ROUTER_PROXMOX_ID)..."
 
     if [ "$DRY_RUN" = "true" ]; then
-        log_info "[DRY RUN] Would create Debian 12 router template (net0 WAN, netN = 10.10.N.1/24 + DHCP, 256 MB, 1 core)"
+        log_info "[DRY RUN] Would create Debian 13 router template (net0 WAN, netN = 10.10.N.1/24 + DHCP, 256 MB, 1 core)"
         return 0
     fi
 
