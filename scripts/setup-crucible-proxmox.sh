@@ -1503,7 +1503,8 @@ create_desktop_template() {
         return 0
     fi
 
-    if ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" "qm status $DESKTOP_PROXMOX_ID >/dev/null 2>&1"; then
+    # Only a finished template is kept: a build that failed part-way leaves a plain VM, which is rebuilt.
+    if ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" "qm config $DESKTOP_PROXMOX_ID 2>/dev/null | grep -q '^template: 1'"; then
         log_info "Desktop template VM $DESKTOP_PROXMOX_ID already exists, skipping"
         return 0
     fi
@@ -1610,7 +1611,8 @@ create_router_template() {
         return 0
     fi
 
-    if ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" "qm status $ROUTER_PROXMOX_ID >/dev/null 2>&1"; then
+    # Only a finished template is kept: a build that failed part-way leaves a plain VM, which is rebuilt.
+    if ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" "qm config $ROUTER_PROXMOX_ID 2>/dev/null | grep -q '^template: 1'"; then
         log_info "Router template VM $ROUTER_PROXMOX_ID already exists, skipping"
         return 0
     fi
