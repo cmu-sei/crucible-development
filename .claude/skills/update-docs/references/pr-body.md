@@ -28,8 +28,8 @@ and [Blueprint.Ui 1.12.0](https://github.com/cmu-sei/Blueprint.Ui/releases/tag/1
 
 - Releases: <every release in the range, linked, per repository, including any not documented
   before: "Blueprint.Ui [1.11.1](...), [1.12.0](...)">
-- <open docs PRs that cover part of the range: "cmu-sei/Blueprint.Ui#412's technique frameworks are
-  documented in cmu-sei/crucible#237">
+- <open docs PRs that overlap this one, so the authors can coordinate: "cmu-sei/crucible#237
+  also documents cmu-sei/Blueprint.Ui#412's technique frameworks">
 
 ## Docs or code?
 

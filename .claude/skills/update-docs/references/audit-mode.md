@@ -70,18 +70,10 @@ Read code only at the tags: `git -C <clone> show <tag>:<path>` and
 Go through the guide section by section. For each checkable statement (bold UI names, steps,
 "can", "can't", "only" and "must", permissions, roles, settings, defaults, and described behavior),
 find the code at the tag that decides it, and record matches, doc wrong, or not in the code, with
-`<Repo>@<tag>:<path>:<line>`. Use the evidence rules from
-[verifier-briefs.md](verifier-briefs.md), the same ones the verifier applies:
-
-- **The logic that decides, not text that describes it.** Hints, tooltips, comments,
-  `Permissions.md`, READMEs and seed descriptions can be wrong. Copy labels from templates;
-  check behavior in conditions, permission checks, seed values and computations.
-- **Both layers, for who can do what:** the UI gate and the API check. Describe what a UI user
-  meets, and the API's difference when API users rely on it.
-- **The conditions a reader will hit:** hidden or disabled when, applies only to, skipped for,
-  falls back to.
-- **Code that may be unintended** goes on the plan's "Docs or code?" list. The docs describe what
-  ships; the maintainers decide whether the code changes.
+`<Repo>@<tag>:<path>:<line>`. Judge it by [evidence.md](evidence.md), the same rules the
+verifiers apply: where to look besides the app repositories, the logic rather than text that
+describes it, the UI gate and the API check for who can do what, and the conditions a reader
+will hit. Code that may be unintended goes on the plan's "Docs or code?" list.
 
 Use the app with Playwright to find each screen and confirm what it shows. Set up once with
 `mcp__playwright-test__planner_setup_page` (default seed `/mnt/data/crucible/crucible-tests/seed.spec.ts`),

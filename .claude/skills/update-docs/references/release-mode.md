@@ -99,9 +99,10 @@ Ask once, with AskUserQuestion, combining what applies:
   updating that PR: the writer works on its branch, extends it to the new target, and refreshes
   the description. A second PR would conflict on the marker and the same sections.
 
-Other people's open PRs that touch the guide aren't a question. Pass them to the writer. If one
-of them already documents a change in the range, the writer leaves that change to it, and the PR
-says so.
+Other people's open PRs that touch the guide aren't a question. Pass them to the writer, which
+still documents every change in the range on its own branch, even one another PR also covers.
+This PR moves the marker past those releases, so leaving a change to a PR that might close
+unmerged would lose it for good. The PR body lists the overlap so the authors can coordinate.
 
 ## 3. Start each guide
 

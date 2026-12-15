@@ -13,37 +13,14 @@ whole guide".
 - Releases (documented -> target): <Repo>: <documented> -> <target>, one per line.
 - Local clones, read-only, tags fetched: <Repo>: <path>, one per line.
 - Guide: docs/<app>/index.md in the docs worktree <path>.
-- Open docs PRs that cover part of this range: <#n: what it covers, or "none">.
 
 The code at the target tag is the truth. Read it with `git -C <clone> show <target>:<path>`,
 `git -C <clone> grep -n '<term>' <target>`, and `git -C <clone> diff <documented> <target>`.
 Never read a clone's working tree: it may be ahead of the release or modified.
 
-Some behavior isn't in the app repos. Before calling a claim UNSUPPORTED, look there too:
-- The shared UI library `@cmusei/crucible-common` (settings files, landing background, theme,
-  top bar, shared dialogs): `/mnt/data/crucible/libraries/Crucible.Common.Ui`, read at the
-  version the UI's `package.json` pins at the tag (its tags are bare versions).
-- Deployment settings (`settingsYaml`, `env`, chart values):
-  `/mnt/data/crucible/helm-charts`, on `origin/main`.
-
-What counts as evidence:
-- The logic that decides, not text that describes it. Hints, tooltips, error messages,
-  comments, method names, `Permissions.md`, READMEs and seed descriptions say what someone meant
-  the code to do, and they can be wrong. Cite such text only for what the screen shows (a label,
-  a message). For behavior, cite the condition, permission check, seed value or computation.
-- Both layers, for who can do what. A permission or behavior claim has to hold at the UI gate
-  (`@if`/`*ngIf`, `[disabled]`, route guards, which menu items and admin pages appear) and at
-  the API check (controller and service authorization, validation). The docs describe what a UI
-  user meets. Where the API allows more or less than the UI shows, say which, and cite both.
-- The conditions a reader will hit. For each control, step and behavior, look for what changes
-  it: when it's hidden or disabled, who or what it applies to, the cases it skips, and what
-  happens otherwise (fallbacks, defaults). A statement that leaves out a condition someone
-  following the docs would run into is incomplete.
-- Code that may be unintended: a feature switched off or unreachable, the UI and API
-  disagreeing, a hint or `Permissions.md` contradicting the logic, a seeded role that doesn't
-  match its own description. The docs still describe what ships, but whether the docs or the
-  code should change is the maintainers' call. Report it as a QUESTION, with citations for both
-  sides.
+Before you start, read `/workspaces/crucible-development/.claude/skills/update-docs/references/evidence.md`. It says where to look besides the app repositories and what counts
+as evidence. Where the code may not do what was intended, report a QUESTION, with citations for
+both sides.
 ```
 
 ---
@@ -73,8 +50,8 @@ get a message for phase B.
 
 4. For each change on your list, look at the docs at that commit (`git -C <worktree> show
    <sha>:<path>`), in the whole `docs/` tree and not only the diff. Is the change described
-   correctly, whether by the branch's edits or by text that was already right? A change that
-   an open docs PR listed above covers counts as covered. A screenshot of a view the change
+   correctly, whether by the branch's edits or by text that was already right? Only this branch
+   counts: a change that another open docs PR covers is still missing here. A screenshot of a view the change
    altered should be in the writer's shot list or already updated. Say which, if you know.
 
 Report only problems, then a one-line count:
@@ -117,14 +94,10 @@ not judging style; lint has done that.
    half of the known errors in a diff, and none of the errors they did report were false alarms.
 2. **Check every row** against the code at the target tag, and write the verdict and evidence in
    the row: OK, WRONG, INCOMPLETE, UNSUPPORTED or QUESTION, with `<Repo>@<tag>:<path>:<line>`. A
-   row with no evidence is UNSUPPORTED, not OK. A hint, tooltip, comment or `Permissions.md`
-   that agrees with the docs isn't evidence of behavior: find the logic. If the logic disagrees
-   with that text, the row is WRONG, and the disagreement may also be a QUESTION. A separate
+   row with no evidence is UNSUPPORTED, not OK. Judge evidence by the evidence rules: a hint,
+   tooltip or `Permissions.md` that agrees with the docs doesn't make a row OK. A separate
    verifier checks permission gates and when controls are available in depth, but mark a row
    WRONG or INCOMPLETE whenever you see it is.
-
-   UI text is in templates (`*.html`) and sometimes in component code or translation files. API
-   behavior is in controllers, services, permission checks, options and seed data.
 3. **Code merged after the tag** makes a claim wrong for this release, even when it's true of
    `main`. For any claim you can't find at the tag, search later code:
    `git -C <clone> log --oneline <target>..origin/main -S '<term>'`.

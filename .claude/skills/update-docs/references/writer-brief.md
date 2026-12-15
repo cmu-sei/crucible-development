@@ -18,7 +18,8 @@ against the code, and reviewers will read the PR.
   `<Repo>: <documented> -> <target> (<releases in range>)`, one per line.
 - Local clones (read-only, tags fetched): `<Repo>: <path>`, one per line.
 - Release notes drafted by create-releases, if any: `<paths or "none">`.
-- Open docs PRs touching this guide: `<#n author: title, or "none">`.
+- Open docs PRs touching this guide: `<#n author: title, or "none">`. List the overlap in the
+  PR's Related section, but document every change in the range on this branch anyway.
 - Scratch directory: `/tmp/update-docs/<app>/`.
 - Dry run: `<yes|no>`.
 
@@ -29,33 +30,12 @@ re-read on every turn, so read what users can see and skip the rest: start from
 `git -C <clone> diff --stat <documented> <target>`, then open only the files whose changes show
 in the UI or the API's behavior.
 
-Some behavior isn't in the app repos. Look there before you decide something isn't supported:
-- The shared UI library `@cmusei/crucible-common` (settings files, landing background, theme,
-  top bar, shared dialogs): `/mnt/data/crucible/libraries/Crucible.Common.Ui`, read at the
-  version the UI's `package.json` pins at the tag (its tags are bare versions).
-- Deployment settings (`settingsYaml`, `env`, chart values):
-  `/mnt/data/crucible/helm-charts`, on `origin/main`.
-
-What counts as evidence, for every statement you write:
-- **The logic that decides, not text that describes it.** Hints, tooltips, error messages,
-  comments, method names, `Permissions.md`, READMEs and seed descriptions say what someone meant
-  the code to do, and they can be wrong. Copy labels and messages from the templates. For
-  behavior, read the condition, permission check, seed value or computation.
-- **Both layers, for who can do what.** Check the UI gate (`@if`/`*ngIf`, `[disabled]`, route
-  guards, which menu items and admin pages appear) and the API check (controller and service
-  authorization, validation). Describe what a UI user meets. Where the API allows more or less
-  than the UI shows, say so when API users would rely on it.
-- **The conditions a reader will hit.** For each control, step and behavior, look for what
-  changes it: when it's hidden or disabled, who or what it applies to, the cases it skips, and
-  what happens otherwise (fallbacks, defaults). Write in the ones a reader would run into.
-- **Code that may be unintended.** Sometimes the code doesn't do what the PR, a hint or
-  `Permissions.md` says was meant: a feature switched off or unreachable, the UI and API
-  disagreeing, a seeded role that doesn't match its own description. Document what ships. Don't
-  describe a feature users can't reach. Then add the mismatch to
-  `/tmp/update-docs/<app>/questions.md`: what the docs now say, what looks unintended, and
-  citations for both sides. Whether the docs or the code should change is the maintainers'
-  call, so the PR asks them. Mark an entry `(security)` when the gap would let someone past a
-  permission or expose data.
+Read `/workspaces/crucible-development/.claude/skills/update-docs/references/evidence.md` before you research. It says where to look besides the app repositories and what
+counts as evidence, and the verifiers judge your text by the same rules. When the code may not
+do what was intended, document what ships, then add the mismatch to
+`/tmp/update-docs/<app>/questions.md`: what the docs now say, what looks unintended, and
+citations for both sides, marked `(security)` where that applies. The PR asks the maintainers
+whether the docs or the code should change.
 
 You don't take screenshots. You flag the ones the release probably made stale, and the user
 decides whether to recapture them.
@@ -82,7 +62,6 @@ You'll work in phases. Stop after phase 1 and report. You'll get a message for e
    roles, settings, and behavior a procedure depends on. Give each row one disposition:
    - `document`, with where it goes;
    - `already accurate`, where the guide already says the right thing;
-   - `covered by cmu-sei/crucible#N`, when an open docs PR already documents it;
    - `skip`, with the reason (dependency bump, refactor, CI, tests, internal API).
 3. **Edit the docs.** For each `document` row, make the smallest change that leaves the guide
    true for the release: new procedures for new features, corrected steps, labels, fields and

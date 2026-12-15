@@ -50,14 +50,10 @@ read the mode's reference and follow it:
   mode the release being documented, in audit mode each repository's latest release. Code merged
   after the tag isn't released, even if the running app shows it. Existing docs, Playwright
   tests, PR descriptions and release notes are hints. A statement goes into the docs only when
-  the code at the tag backs it. The briefs spell out what counts as evidence:
-  - the logic that decides, not text that describes it (hints, tooltips, `Permissions.md`, seed
-    descriptions and comments can be wrong);
-  - the UI gate and the API check, for any claim about who can do what;
-  - the conditions a reader will hit, not only the main path.
-
-  When the code looks like it doesn't do what was intended, document what ships, then ask the
-  maintainers in the PR or report whether the docs or the code should change.
+  the code at the tag backs it. [references/evidence.md](references/evidence.md) says what counts
+  as evidence, and every agent in both modes reads it. When the code looks like it doesn't do what
+  was intended, document what ships, then ask the maintainers whether the docs or the code should
+  change.
 - **Screenshots.**
   - Capture at 1920x1080, the theme and framing of the screenshot being replaced. Open the
     same dialog or menu the original shows; view the original with `Read` first.
