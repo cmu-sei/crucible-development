@@ -3453,6 +3453,12 @@ create_player_view_live() {
     local existing_id=$(resource_exists "player-view" "$view_name")
     if [ -n "$existing_id" ]; then
         log_success "Player view already exists: $existing_id"
+        [ "$DRY_RUN" = "true" ] && return 0
+        # A VM added to the script since the view was made is registered too; ones already there return 409.
+        local token=$(get_keycloak_token "${KEYCLOAK_CLIENTS[player]}")
+        local admin_team_id=$(curl -k -s -X GET "$PLAYER_API_URL/views/$existing_id/teams" \
+            -H "Authorization: Bearer $token" 2>/dev/null | jq -r '.[] | select(.name == "Admin") | .id' | head -1)
+        register_player_vms "$admin_team_id" "$token" || log_warning "Not every VM is registered in $view_name"
         return 0
     fi
 
@@ -3500,9 +3506,11 @@ create_player_view_live() {
         fi
 
         # Register VMs to the Admin team
-        register_player_vms "$admin_team_id" "$token"
-
-        log_success "VMs registered to live view"
+        if register_player_vms "$admin_team_id" "$token"; then
+            log_success "VMs registered to live view"
+        else
+            log_warning "Not every VM is registered in $view_name"
+        fi
         return 0
     else
         log_error "Failed to create live Player view"
@@ -3541,7 +3549,8 @@ register_player_vm() {
     if [ "$http_code" = "200" ] || [ "$http_code" = "201" ]; then
         log_success "Registered VM: $vm_name (Proxmox ID $proxmox_id)"
         return 0
-    elif [ "$http_code" = "409" ]; then
+    # Player VM API answers an existing id with 403 "Vm already exists", not 409.
+    elif [ "$http_code" = "409" ] || { [ "$http_code" = "403" ] && [ "$(echo "$body" | jq -r '.title // empty' 2>/dev/null)" = "Vm already exists" ]; }; then
         log_success "VM already registered: $vm_name"
         return 0
     else
