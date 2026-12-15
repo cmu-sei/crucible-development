@@ -2,7 +2,7 @@
 
 You're given a run directory (`$RD`) and one case from `$RD/cases.json`: its id, PR (`<owner/name>#<n>`), role and tier. Set it up so reviewers can replay it later without seeing anything from after the PR opened. Read-only on GitHub. `<skill>` is the improve-crucible-prs skill directory.
 
-1. **Clone.** `bash <skill>/scripts/replay.sh prepare "$RD" <id> <owner/name> <n> <tier>`. It takes the head from the `<!-- crucible-pr: head=... -->` marker in the body as first posted (the commit the pre-PR reviewers saw), builds `$RD/sandbox/<id>/repo` with only that commit and its history, and checks there's nothing later in it. Don't add remotes, fetch or check out anything else in it.
+1. **Clone.** `bash <skill>/scripts/replay.sh prepare "$RD" <id> <owner/name> <n>`. From the body as first posted, it takes the commit the pre-PR reviewers saw and the tier they ran at. It builds `$RD/sandbox/<id>/repo` with only that commit and its history, against the base as it was when the PR opened, and checks there's nothing later in it. Don't add remotes, fetch or check out anything else in it. If it refuses the case (a retargeted base, nothing to review, too many body edits), stop and reply with its message: the case gets excluded.
 2. **Task statement.** Write `$RD/sandbox/<id>/task.md`: what the change is for and why, as the author would brief a reviewer. Use only the first title and the first body's **Summary** and **User-Facing Changes** (or "User-facing changes"), both from `bash <skill>/scripts/replay.sh first-body <owner/name> <n>`. Leave out:
    - the Risk & Review section;
    - Technical Details;

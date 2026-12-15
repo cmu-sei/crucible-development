@@ -3,12 +3,13 @@
 
     pick-cases.py <run-dir> --group <group> [--tiers low,medium,high] [--inspiring 3] [--held-out 2] [--clean 1] [--seed N]
 
-Reads <run-dir>/triage/misses.jsonl (one miss per line: id, repo, number, tier, group) and
+Reads <run-dir>/triage/misses.jsonl (one miss per line: id, repo, number, tier, group, raised_pre_pr) and
 <run-dir>/survey/prs.jsonl. Writes <run-dir>/cases.json and prints which triage notes the person
 writing the change may read: everything except the held-out PRs' notes.
 
 A case is one PR. Held-out PRs are drawn at random from the target group first, then from other
-groups; the clean case is a closely reviewed PR with no triaged miss and no changes requested, or,
+groups. Misses a pre-PR reviewer raised are left out of the defect cases: the baseline already catches them,
+so they can't show a difference. The clean case is a closely reviewed PR with no triaged miss and no changes requested, or,
 failing that, one a person approved with nothing after opening.
 Exits 3 when there aren't enough misses for the held-out set, so the caller can widen the window.
 """
@@ -47,11 +48,15 @@ def main():
     rng = random.Random(seed)
     tiers = set(a.tiers.split(","))
 
-    misses = [m for m in load_jsonl(rd / "triage" / "misses.jsonl") if m.get("tier") in tiers]
+    # One record per miss id (the last wins), in case a PR was triaged twice.
+    misses = list({m["id"]: m for m in load_jsonl(rd / "triage" / "misses.jsonl")}.values())
+    any_miss = {key(m) for m in misses}
+    misses = [m for m in misses if m.get("tier") in tiers]
     prs = {key(p): p for p in load_jsonl(rd / "survey" / "prs.jsonl")}
     by_pr = {}
     for m in misses:
-        by_pr.setdefault(key(m), []).append(m)
+        if not m.get("raised_pre_pr"):
+            by_pr.setdefault(key(m), []).append(m)
     in_group = sorted(k for k, ms in by_pr.items() if any(m["group"] == a.group for m in ms))
     other = sorted(k for k in by_pr if k not in in_group)
     if not in_group:
@@ -75,12 +80,12 @@ def main():
     if len(inspiring) < a.inspiring:
         notes.append(f"only {len(inspiring)} inspiring case(s) available")
 
-    clean_pool = sorted(k for k, p in prs.items() if p.get("closely_reviewed") and k not in by_pr
+    clean_pool = sorted(k for k, p in prs.items() if p.get("closely_reviewed") and k not in any_miss
                         and p.get("changes_requested", 0) == 0 and p.get("tier") in tiers)
     clean = rng.sample(clean_pool, min(a.clean, len(clean_pool)))
     if len(clean) < a.clean:
         # Close human review is rare: fall back to PRs a person approved with nothing after opening.
-        approved = sorted(k for k, p in prs.items() if k not in by_pr and k not in clean and p.get("human_reviews", 0) > 0
+        approved = sorted(k for k, p in prs.items() if k not in any_miss and k not in clean and p.get("human_reviews", 0) > 0
                           and p.get("signals", 0) == 0 and p.get("tier") in tiers)
         more = rng.sample(approved, min(a.clean - len(clean), len(approved)))
         if more:
@@ -93,7 +98,7 @@ def main():
         p = prs.get(k, {})
         ms = by_pr.get(k, [])
         return {"id": k.split("/")[-1].replace("#", "-").lower(), "pr": k, "role": role,
-                "tier": p.get("tier") or (ms[0]["tier"] if ms else None),
+                "tier": (ms[0]["tier"] if ms else None) or p.get("tier"),
                 "misses": [m["id"] for m in ms]}
 
     cases = [case(k, "inspiring") for k in inspiring] + [case(k, "held-out") for k in held] + [case(k, "clean") for k in clean]

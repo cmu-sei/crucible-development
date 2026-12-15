@@ -17,11 +17,13 @@ reviewers got (caught 1, partial 0.5), the candidate must
 Cost and time are reported, not judged.
 """
 import json
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 SCORE = {"caught": 1.0, "partial": 0.5, "missed": 0.0}
+VERDICTS = {"real", "not_real", "nit"}
 SIDES = ("baseline", "candidate")
 
 
@@ -86,8 +88,17 @@ def main():
     cases = [c for c in all_cases if not c.get("excluded")]
     if not cases:
         fail("no cases left to tally")
-    if not any(c["role"] == "held-out" for c in cases):
-        fail("no held-out case left; the verdict would only show that the change fits the cases it was written from")
+    for c in cases:
+        # The tier the pre-PR review ran at, from prepare (the survey's label can have changed since).
+        cj = rd / "cases" / c["id"] / "case.json"
+        if cj.exists():
+            c["tier"] = load(cj)["tier"]
+        # The known defects: every GT id the ground truth names.
+        gt = rd / "cases" / c["id"] / "ground-truth.md"
+        c["gts"] = set(re.findall(r"\bGT\d+\b", gt.read_text())) if gt.exists() else None
+    if not any(c["role"] == "held-out" and c["gts"] != set() for c in cases):
+        fail("no held-out case with known defects left; the verdict would only show that the change fits the "
+             "cases it was written from")
     # Each side's reviewers for a tier: every rep must have a run for each of them.
     tiers = {s: load(rd / "skills" / s / "crucible-review" / "reviewers.json")["tiers"] for s in SIDES}
     # score[side][case] = total over reps; noise[side][case] = not-real findings over every reviewer
@@ -101,6 +112,8 @@ def main():
     for c in cases:
         cid = c["id"]
         labels = load(rd / "labels" / f"{cid}.json")
+        if not labels:
+            fail(f"case {cid}: no run completed; rerun it, or mark it \"excluded\" in cases.json")
         grades = load(rd / "grades" / f"{cid}.json").get("runs", {})
         missing = set(labels) - set(grades)
         if missing:
@@ -111,6 +124,20 @@ def main():
         for label, m in labels.items():
             g = grades[label]
             side, rep, prof = m["side"], m["rep"], m["profile"]
+            # Every run grades exactly the known defects and gives every other finding a verdict.
+            graded = set(g.get("grades", {}))
+            if c["gts"] is not None and graded != c["gts"]:
+                fail(f"case {cid} run {label}: grades {sorted(graded)}, but the ground truth lists {sorted(c['gts'])}")
+            for o in g.get("other", []):
+                if o.get("verdict") not in VERDICTS:
+                    fail(f"case {cid} run {label}: verdict '{o.get('verdict')}' for {o.get('finding')} isn't real, not_real or nit")
+            blinded = rd / "grading" / cid / f"{label}.json"
+            if blinded.exists():
+                ids = {str(f.get("id")) for f in load(blinded).get("findings", []) if f.get("id") is not None}
+                cited = {o.get("finding") for o in g.get("other", [])}
+                cited |= set(re.findall(r"\b[A-Za-z]*\d+\b", " ".join(str(v) for v in g.get("evidence", {}).values())))
+                if ids - cited:
+                    fail(f"case {cid} run {label}: findings {sorted(ids - cited)} are neither GT evidence nor in other")
             if m.get("network"):
                 if not c.get("network_checked"):
                     fail(f"case {cid}: run {side}-r{rep}-{prof} fetched from the network ({m['network'][0][:100]}). "
@@ -141,6 +168,11 @@ def main():
         if reps["baseline"][cid] != reps["candidate"][cid]:
             fail(f"case {cid}: the sides have different runs ({sorted(reps['baseline'][cid])} vs "
                  f"{sorted(reps['candidate'][cid])}); rerun the missing ones")
+    # Every case has the same reps, so a rep missing on both sides of one case still shows.
+    rep_sets = {c["id"]: reps["baseline"][c["id"]] for c in cases}
+    if len({frozenset(v) for v in rep_sets.values()}) > 1:
+        fail("the cases have different runs: " + ", ".join(f"{k} {sorted(v)}" for k, v in rep_sets.items())
+             + "; rerun the missing ones")
 
     tot = {s: sum(score[s].values()) for s in SIDES}
     nz = {s: sum(noise[s].values()) for s in SIDES}

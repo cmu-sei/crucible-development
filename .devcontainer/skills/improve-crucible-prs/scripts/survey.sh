@@ -46,16 +46,17 @@ query='query($q: String!, $after: String) {
     } }
   }
 }'
-start=$since
-while [[ $(date -d "$start" +%s) -lt $(date -d "$until" +%s) ]]; do
+# Both ends are inclusive: stop is the day after --until.
+start=$since stop=$(date -u -d "$until + 1 day" +%F)
+while [[ $(date -d "$start" +%s) -lt $(date -d "$stop" +%s) ]]; do
   end=$(date -u -d "$start + 7 days" +%F)
-  [[ $(date -d "$end" +%s) -gt $(date -d "$until" +%s) ]] && end=$until
+  [[ $(date -d "$end" +%s) -gt $(date -d "$stop" +%s) ]] && end=$stop
   q="org:$org is:pr created:$start..$(date -u -d "$end - 1 day" +%F)"
   after=null
   while :; do
     args=(-f query="$query" -f q="$q")
     [[ $after != null ]] && args+=(-f after="$after")
-    page=$(gh api graphql "${args[@]}") || die "GitHub query failed for $q"
+    page=$(timeout 120 gh api graphql "${args[@]}") || die "GitHub query failed (or timed out) for $q"
     jq -c '.data.search.nodes[] | select(.body // "" | test("<!-- crucible-pr: head=[0-9a-f]{7,40}"))' <<<"$page" >>"$raw"
     [[ $(jq -r .data.search.pageInfo.hasNextPage <<<"$page") == true ]] || break
     after=$(jq -r .data.search.pageInfo.endCursor <<<"$page")
@@ -74,6 +75,9 @@ jq -c '
   | [.reviewThreads.nodes[].comments.nodes[] | select(human($a))] as $hrc
   | [.comments.nodes[] | select(human($a))] as $hc
   | [.commits.nodes[] | select(.commit.committedDate > $c) | .commit.oid] as $after
+  # A follow-up fix opens after the PR merged or closed; PRs opened alongside it (a batch, a stack) are not fixes.
+  | (.mergedAt // .closedAt) as $done
+  | [.timelineItems.nodes[].source | select(.url? // "" | test("/pull/")) | select($done != null and .createdAt > $done) | .url] as $followups
   | {repo: .repository.nameWithOwner, number, url, title, author: $a, created: $c, state,
      merged_at: .mergedAt, closed_at: .closedAt,
      tier: ([.labels.nodes[].name | select(startswith("risk:")) | ltrimstr("risk:")] | first // null),
@@ -85,9 +89,10 @@ jq -c '
      human_comments: ($hc | length),
      commits_after_open: ($after | length),
      referenced_by: [.timelineItems.nodes[].source.url // empty | select(test("/pull/"))],
+     follow_up_prs: ($followups | length),
      closely_reviewed: (($hrc | length) > 0 or any($hr[]; (.body // "") != "")),
      signals: (([$hr[] | select(.state == "CHANGES_REQUESTED" or (.body // "") != "")] | length)
-               + ($hrc | length) + ($hc | length) + ($after | length))}' \
+               + ($hrc | length) + ($hc | length) + ($after | length) + ($followups | length))}' \
   "$raw" | jq -sc 'unique_by(.url)[]' >"$out/prs.jsonl"
 
 echo "$(wc -l <"$out/prs.jsonl") crucible-pr PRs in $org from $since to $until (with signals: $(jq -s '[.[] | select(.signals > 0)] | length' "$out/prs.jsonl"))"

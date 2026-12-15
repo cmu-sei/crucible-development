@@ -7,9 +7,10 @@ description: Use when asked to look back at recent crucible-pr PRs for defects h
 
 Finds what crucible-pr's reviewers missed recently, proposes one reviewer change aimed at the biggest kind of miss, and replays past PRs through the reviewers before and after the change to see whether it would have caught them. A change counts only if a blind replay shows it catching more known defects without adding noise.
 
-Scripts are in this skill's `scripts/` directory; run them with `bash` or `python3` from inside the crucible-development repo. They're read-only on GitHub. Keep everything in one run directory in the repo's git dir, so nothing is committed:
+The scripts are read-only on GitHub. Run them from inside the crucible-development repo, and keep everything in one run directory in its git dir, so nothing is committed:
 
 ```bash
+S="$(git rev-parse --show-toplevel)/.devcontainer/skills/improve-crucible-prs/scripts"
 RD="$(git rev-parse --absolute-git-dir)/improve-crucible-prs/$(date -u +%F)"; mkdir -p "$RD"
 ```
 
@@ -18,7 +19,7 @@ RD="$(git rev-parse --absolute-git-dir)/improve-crucible-prs/$(date -u +%F)"; mk
 The candidate is one edit to the copy at `$RD/skills/candidate/crucible-review`, in any of:
 
 - the review lens text: `references/lenses/review.md`, `references/lenses/code-review-context.md`, and `references/review-checks.md`, which `review.sh` adds to both
-- `reviewers.json`: profiles (model, effort) and which profiles each tier runs
+- `reviewers.json`: profiles (model, effort) and which profiles each tier runs for a Claude author (`tiers.<tier>.claude`); the replay runs those lists, so a change to the `codex` lists goes to Proposals
 - the prompts `scripts/review.sh` builds for a review run
 
 It keeps every finding about the diff: a defect in what the diff adds or changes, or something it breaks, bypasses or wrongly relies on elsewhere. `review-checks.md` says this in its "Look beyond the diff" section; keep that line.
@@ -27,22 +28,22 @@ If what would have prevented a miss is somewhere else, it goes in the report und
 
 ## Steps
 
-1. **Survey.** `bash scripts/survey.sh --days 30 "$RD/survey"`. Use the window the user asked for (`--days N`, or `--since`/`--until YYYY-MM-DD`); 30 days is the default.
+1. **Survey.** `bash "$S/survey.sh" --days 30 "$RD/survey"`. Use the window the user asked for (`--days N`, or `--since`/`--until YYYY-MM-DD`); 30 days is the default.
 2. **Triage.** For every PR in `survey/prs.jsonl` with `signals > 0`, find the real defects that were already in the diff at the reviewed head. Dispatch subagents with [references/triage.md](references/triage.md), about 5 PRs each, in parallel. They write the notes; you get back only miss ids and groups. Don't open `triage/notes/` yet: some of those PRs become held-out cases.
 3. **Diagnose** from `triage/misses.jsonl` alone: misses per group, per tier and per reviewer set, how many PRs were closely reviewed (a floor on the miss rate), and how many misses a pre-PR reviewer raised but the author declined (`raised_pre_pr`, a flow problem). Pick the target: the group with the most misses a reviewer could have caught from the diff and the repo at the head. Note which tiers run the reviewer you'll change (a Codex-only change doesn't reach Low, which runs only `opus-high`).
-4. **Hold out.** `python3 scripts/pick-cases.py "$RD" --group <group> --tiers <tiers>`. It picks the held-out PRs at random and prints the triage notes you may read. Read only those. If it exits 3, widen the window and survey again.
-5. **Write the change.** `bash scripts/replay.sh skills "$RD"`, then edit the candidate copy: one change, aimed at the target group. Match its form to the miss: a positive recipe for what the reviewer checks, a required slot in what it reports, or a conditional on something it can observe in the diff. Avoid a bare prohibition. `bash scripts/replay.sh diff "$RD"` saves and prints it. Put every other idea under Proposals.
+4. **Hold out.** `python3 "$S/pick-cases.py" "$RD" --group <group> --tiers <tiers>`. It picks the held-out PRs at random and prints the triage notes you may read. Read only those. If it exits 3, widen the window and survey again.
+5. **Write the change.** `bash "$S/replay.sh" skills "$RD"`, then edit the candidate copy: one change, aimed at the target group. Match its form to the miss: a positive recipe for what the reviewer checks, a required slot in what it reports, or a conditional on something it can observe in the diff. Avoid a bare prohibition. `bash "$S/replay.sh" diff "$RD"` saves and prints it. Put every other idea under Proposals.
 6. **Checkpoint.** Show the user the miss groups with counts, the diff, the cases and their roles, and the replay size: cases x 2 sides x 2 runs x each tier's reviewers. Rough times per run: `opus-high` 2-3 min, `opus-xhigh` 7-10 min, `sol-high` 3-5 min, 4 at a time. If `pick-cases.py` found no clean case, say that the noise check rests on the defect cases alone. Wait for a go-ahead.
-7. **Prepare the cases.** One subagent per case, in parallel, with [references/case-prep.md](references/case-prep.md). Each makes the leak-free clone, the task statement and the ground truth, before any run.
-8. **Replay.** `bash scripts/replay.sh run-all "$RD" 2 4`, in the background. It runs every case on both sides with that tier's reviewers, each in a sandbox, and skips complete runs. If any fail, run it again once. A case whose runs fail twice gets `"excluded": "<reason>"` in `cases.json`.
-9. **Grade.** For each case, `bash scripts/replay.sh blind "$RD" <id>`, then one grader subagent per case with [references/grading.md](references/grading.md).
-10. **Verdict.** `python3 scripts/tally.py "$RD"`. It prints the tables and writes them to `$RD/tally.md`. Exit 0: the candidate passes the bar. Exit 1: it doesn't. Exit 2: fix what it names first (a missing run, no held-out case left, or an unchecked network fetch).
+7. **Prepare the cases.** One subagent per case, in parallel, with [references/case-prep.md](references/case-prep.md). Each makes the leak-free clone, the task statement and the ground truth, before any run. A case `prepare` refuses gets `"excluded": "<reason>"` in `cases.json`.
+8. **Replay.** `bash "$S/replay.sh" run-all "$RD" 2 4`, in the background. It runs every case on both sides with that tier's reviewers, each in a sandbox, and skips complete runs. If any fail, run it again once. A case whose runs fail twice gets `"excluded": "<reason>"` in `cases.json`.
+9. **Grade.** For each case, `bash "$S/replay.sh" blind "$RD" <id>`, then one grader per case with [references/grading.md](references/grading.md): a fresh subagent, not a fork of this session, given only the brief, `$RD` and the case id, so it hasn't seen the change or which run is which.
+10. **Verdict.** `python3 "$S/tally.py" "$RD"`. It prints the tables and writes them to `$RD/tally.md`. Exit 0: the candidate passes the bar. Exit 1: it doesn't. Exit 2: fix what it names first (a missing run or grade, no held-out case with known defects left, or an unchecked network fetch).
 11. **Report.** Write `$RD/report.md` and show the user its path and the verdict. It has these sections:
     - **Survey:** the window, PR counts, misses per group and tier, how many were closely reviewed.
     - **The Change:** the target group, why it should help, and the diff.
     - **Replay:** the `tally.md` tables, split into inspiring, held-out and clean cases.
     - **Verdict:** pass or fail against the bar, with cost and time per side.
-    - **Caveats:** sample size, excluded cases, and any held-out case the change was written after seeing.
+    - **Caveats:** sample size, excluded cases, any held-out case the change was written after seeing, and any case whose first body says later commits weren't reviewed (`later_not_reviewed` in its `case.json`). Replayed reviewers can't build or run tests (the clone is read-only and restores need the network), so a miss only a test run would show is under-counted on both sides.
     - **Proposals:** the unreplayed ideas.
 
     If the change passes and the user wants it, apply `$RD/change.patch` to `.devcontainer/skills` on a branch, and open the PR with the crucible-pr skill, using the report as the evidence.

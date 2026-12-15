@@ -4,7 +4,12 @@ You're given a run directory (`$RD`) and some PRs from `$RD/survey/prs.jsonl`. F
 
 ## The reviewed head
 
-The pre-PR reviewers saw the commit in the `<!-- crucible-pr: head=<sha> -->` marker of the PR body as first posted. Later edits can move the marker, so take it from `bash <skill>/scripts/replay.sh first-body <owner/name> <pr>`, where `<skill>` is the improve-crucible-prs skill directory. Read the code at that commit: `gh api repos/<owner/name>/contents/<path>?ref=<sha>`, or a scratch clone outside `$RD/sandbox`.
+Run `bash <skill>/scripts/replay.sh reviewed <owner/name> <pr>`, where `<skill>` is the improve-crucible-prs skill directory. From the PR body as first posted, it prints:
+- `head`: the commit the pre-PR reviewers saw, from the Risk & Review header's "reviewed by ... at <sha>", or the `crucible-pr: head=` marker when the header has none;
+- `tier` and `reviewers`: what that review ran;
+- `later_not_reviewed`: true when commits after `head` went into the PR unreviewed.
+
+Later edits can change the header, the marker and the risk label, so don't take any of these from the current PR. Read the code at `head`: `gh api repos/<owner/name>/contents/<path>?ref=<sha>`, or a scratch clone outside `$RD/sandbox`. A defect that only an unreviewed later commit added isn't a miss.
 
 ## Where post-open findings show up
 
@@ -25,7 +30,7 @@ These aren't misses:
 - preferences or style;
 - regressions that later commits introduced;
 - problems in code the diff neither touches nor depends on;
-- process issues, such as a finding the author declined for a wrong reason.
+- process issues that aren't a defect in the diff, such as slow reviews or merge conflicts.
 
 A miss that a pre-PR reviewer did raise, but the author declined or deferred, is still a miss. Mark it `raised_pre_pr: true`. The Risk & Review section's findings table and **Declined** list in the first body show this.
 
@@ -61,6 +66,6 @@ Then append one line per miss to `$RD/triage/misses.jsonl`:
 {"id": "topomojo-161-1", "repo": "cmu-sei/TopoMojo", "number": 161, "tier": "high", "group": "callers", "raised_pre_pr": false}
 ```
 
-`tier` comes from the survey record. Take care that parallel triage agents don't overwrite each other's lines: append with `>>`.
+`tier` is the one `replay.sh reviewed` printed, not the survey's label. Take care that parallel triage agents don't overwrite each other's lines: append with `>>`. Skip a PR that already has lines in `misses.jsonl` (from an earlier, narrower survey).
 
 Reply with one line per miss (`<id> <group>`), plus the PRs you checked that had no miss. Put nothing else in the reply: the notes stay in their files.
