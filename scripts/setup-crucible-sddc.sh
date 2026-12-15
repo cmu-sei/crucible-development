@@ -640,12 +640,20 @@ fetch() { # fetch <url> <dest>
     curl -fL --retry 3 -m 1800 -o "$2.part" "$1" && mv "$2.part" "$2"
 }
 
-verify_sha256() { # verify_sha256 <file> <SHA256SUMS url> <name in sums>
+verify_sha256() { # verify_sha256 <file> <SHA256SUMS url> <name in sums> [download url]
     [[ $DRY_RUN -eq 1 ]] && return 0
     local want got
     want=$(curl -fsL -m 60 "$2" | awk -v n="*$3" '$2==n || $2==substr(n,2) {print $1}' | head -1)
     [[ -n "$want" ]] || die "no checksum for $3 at $2"
     got=$(sha256sum "$1" | awk '{print $1}')
+    # A release URL moves to each new build, so a copy cached from an earlier run stops matching its SHA256SUMS.
+    # With the download url, the stale copy is fetched again once instead of failing this run.
+    if [[ "$want" != "$got" && -n "${4:-}" ]]; then
+        rm -f "$1"
+        warn "the cached $3 doesn't match the current checksums (likely a newer upstream build); downloading it again"
+        fetch "$4" "$1" || die "could not download $3 again"
+        got=$(sha256sum "$1" | awk '{print $1}')
+    fi
     [[ "$want" == "$got" ]] || { rm -f "$1"; die "checksum mismatch for $3 (deleted the download)"; }
     ok "checksum verified: $3"
 }
@@ -770,7 +778,7 @@ build_sandbox() {
 
     # Ubuntu: OVA import, marked as a template
     local ova="$CACHE_DIR/$UBUNTU_OVA"
-    fetch "$UBUNTU_BASE/$UBUNTU_OVA" "$ova"; [[ -s "$ova" ]] && verify_sha256 "$ova" "$UBUNTU_BASE/SHA256SUMS" "$UBUNTU_OVA"
+    fetch "$UBUNTU_BASE/$UBUNTU_OVA" "$ova"; [[ -s "$ova" ]] && verify_sha256 "$ova" "$UBUNTU_BASE/SHA256SUMS" "$UBUNTU_OVA" "$UBUNTU_BASE/$UBUNTU_OVA"
     if ! vm_exists "$NAME_UBUNTU"; then
         local opts="$CACHE_DIR/ubuntu-import-options.json"
         if [[ $DRY_RUN -eq 0 ]]; then

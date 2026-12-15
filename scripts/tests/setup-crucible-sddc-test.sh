@@ -511,6 +511,16 @@ topo ""; sed -i "s/^Core__Tenant=.*/Core__Tenant=mojotst/" "$PROFILE/topomojo.co
 topo ""
 pass "the view and workspace names carry the id, status and preflight warn about a state made with another id, and a wrong tenant names the fix"
 
+# ---------------------------------------------------------------- downloads
+want=$(printf new | sha256sum | awk '{print $1}')
+printf old > "$WORK/x.ova"
+out=$(run "curl() { printf '%s *x.ova\n' $want; }; fetch() { printf new > \"\$2\"; echo FETCHED; }; verify_sha256 '$WORK/x.ova' sums x.ova dl && echo VERIFIED") || fail "a stale cached download was not fetched again: $out"
+[[ "$out" == *FETCHED*VERIFIED* && "$(cat "$WORK/x.ova")" == new ]] || fail "a stale cached download was not replaced: $out"
+printf old > "$WORK/x.ova"
+out=$(run "curl() { printf '%s *x.ova\n' $want; }; fetch() { printf bad > \"\$2\"; }; verify_sha256 '$WORK/x.ova' sums x.ova dl && echo VERIFIED") || true
+[[ "$out" != *VERIFIED* && "$out" == *"checksum mismatch"* && ! -e "$WORK/x.ova" ]] || fail "a download that still mismatches was kept: $out"
+pass "a cached download that no longer matches its checksums is fetched again once, and a second mismatch still fails"
+
 # ---------------------------------------------------------------- profile
 # a profile as the vSphere guided setup leaves it, plus a stale tenant, a kept uplink and a case-variant key
 profile_files() {
