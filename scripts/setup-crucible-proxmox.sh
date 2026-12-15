@@ -1510,10 +1510,11 @@ create_desktop_template() {
 
     # A build that failed part-way leaves a plain VM with the template's name; only that is rebuilt (the build
     # destroys what is at the ID first). A finished template, or any other VM at the ID, is left alone.
-    # "absent" or the VM's name/template lines; a failed check stops here rather than reading as absent.
+    # "absent", or "present" and the VM's name/template lines (none for an unnamed VM); a failed check stops here rather
+    # than reading as absent.
     local existing
     if ! existing=$(ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" \
-        "if qm status $DESKTOP_PROXMOX_ID >/dev/null 2>&1; then qm config $DESKTOP_PROXMOX_ID | grep -E '^(name|template):'; else echo absent; fi") \
+        "if qm status $DESKTOP_PROXMOX_ID >/dev/null 2>&1; then echo present; qm config $DESKTOP_PROXMOX_ID | grep -E '^(name|template):' || true; else echo absent; fi") \
         || [ -z "$existing" ]; then
         log_error "Could not check VM $DESKTOP_PROXMOX_ID on $PROXMOX_HOST; not building the desktop template"
         return 1
@@ -1633,10 +1634,11 @@ create_router_template() {
 
     # A build that failed part-way leaves a plain VM with the template's name; only that is rebuilt (the build
     # destroys what is at the ID first). A finished template, or any other VM at the ID, is left alone.
-    # "absent" or the VM's name/template lines; a failed check stops here rather than reading as absent.
+    # "absent", or "present" and the VM's name/template lines (none for an unnamed VM); a failed check stops here rather
+    # than reading as absent.
     local existing
     if ! existing=$(ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" \
-        "if qm status $ROUTER_PROXMOX_ID >/dev/null 2>&1; then qm config $ROUTER_PROXMOX_ID | grep -E '^(name|template):'; else echo absent; fi") \
+        "if qm status $ROUTER_PROXMOX_ID >/dev/null 2>&1; then echo present; qm config $ROUTER_PROXMOX_ID | grep -E '^(name|template):' || true; else echo absent; fi") \
         || [ -z "$existing" ]; then
         log_error "Could not check VM $ROUTER_PROXMOX_ID on $PROXMOX_HOST; not building the router template"
         return 1
@@ -3545,6 +3547,16 @@ register_player_vm() {
     if [ "$DRY_RUN" = "true" ]; then
         log_info "[DRY RUN] Would register Player VM: $vm_name (Proxmox $proxmox_id)"
         return 0
+    fi
+
+    # The template steps leave another VM at the ID alone, so it must not be registered as ours either: that would put
+    # its console and power controls on the Admin team. A failed check skips the VM too.
+    local actual
+    actual=$(ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" \
+        "qm config $proxmox_id 2>/dev/null | sed -n 's/^name: //p'" 2>/dev/null) || actual=""
+    if [ "$actual" != "$vm_name" ]; then
+        log_warning "Not registering $vm_name: Proxmox VM $proxmox_id is ${actual:-missing or unreadable}"
+        return 1
     fi
 
     local response=$(curl -k -s -w "\n%{http_code}" -X POST "$VM_API_URL/vms" \
