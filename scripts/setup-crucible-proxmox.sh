@@ -1406,8 +1406,13 @@ fetch_debian_image() {
     fi
 }
 
+# destroy_vm_if_present VMID NAME: only a VM named NAME is destroyed; any other VM at VMID stops the build.
 destroy_vm_if_present() {
     if qm status "$1" >/dev/null 2>&1; then
+        if ! qm config "$1" | grep -qx "name: $2"; then
+            echo "VM $1 is not $2; not destroying it" >&2
+            exit 1
+        fi
         qm stop "$1" 2>/dev/null || true
         qm destroy "$1" --purge 1 2>/dev/null || true
     fi
@@ -1505,9 +1510,15 @@ create_desktop_template() {
 
     # A build that failed part-way leaves a plain VM with the template's name; only that is rebuilt (the build
     # destroys what is at the ID first). A finished template, or any other VM at the ID, is left alone.
+    # "absent" or the VM's name/template lines; a failed check stops here rather than reading as absent.
     local existing
-    existing=$(ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" "qm config $DESKTOP_PROXMOX_ID 2>/dev/null | grep -E '^(name|template):'" || true)
-    if [ -n "$existing" ]; then
+    if ! existing=$(ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" \
+        "if qm status $DESKTOP_PROXMOX_ID >/dev/null 2>&1; then qm config $DESKTOP_PROXMOX_ID | grep -E '^(name|template):'; else echo absent; fi") \
+        || [ -z "$existing" ]; then
+        log_error "Could not check VM $DESKTOP_PROXMOX_ID on $PROXMOX_HOST; not building the desktop template"
+        return 1
+    fi
+    if [ "$existing" != "absent" ]; then
         if grep -q '^template: 1' <<< "$existing"; then
             log_info "Desktop template VM $DESKTOP_PROXMOX_ID already exists, skipping"
             return 0
@@ -1522,7 +1533,7 @@ create_desktop_template() {
         "TEMPLATE_ID='$DESKTOP_PROXMOX_ID' bash -s" || return 1
 
 fetch_debian_image
-destroy_vm_if_present ${TEMPLATE_ID}
+destroy_vm_if_present ${TEMPLATE_ID} debian-desktop-template
 
 qm create ${TEMPLATE_ID} \
   --name debian-desktop-template \
@@ -1622,9 +1633,15 @@ create_router_template() {
 
     # A build that failed part-way leaves a plain VM with the template's name; only that is rebuilt (the build
     # destroys what is at the ID first). A finished template, or any other VM at the ID, is left alone.
+    # "absent" or the VM's name/template lines; a failed check stops here rather than reading as absent.
     local existing
-    existing=$(ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" "qm config $ROUTER_PROXMOX_ID 2>/dev/null | grep -E '^(name|template):'" || true)
-    if [ -n "$existing" ]; then
+    if ! existing=$(ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" \
+        "if qm status $ROUTER_PROXMOX_ID >/dev/null 2>&1; then qm config $ROUTER_PROXMOX_ID | grep -E '^(name|template):'; else echo absent; fi") \
+        || [ -z "$existing" ]; then
+        log_error "Could not check VM $ROUTER_PROXMOX_ID on $PROXMOX_HOST; not building the router template"
+        return 1
+    fi
+    if [ "$existing" != "absent" ]; then
         if grep -q '^template: 1' <<< "$existing"; then
             log_info "Router template VM $ROUTER_PROXMOX_ID already exists, skipping"
             return 0
@@ -1639,7 +1656,7 @@ create_router_template() {
         "TEMPLATE_ID='$ROUTER_PROXMOX_ID' bash -s" || return 1
 
 fetch_debian_image
-destroy_vm_if_present ${TEMPLATE_ID}
+destroy_vm_if_present ${TEMPLATE_ID} debian-router-template
 
 qm create ${TEMPLATE_ID} \
   --name debian-router-template \
