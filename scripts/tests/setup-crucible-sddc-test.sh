@@ -515,7 +515,7 @@ pass "the view and workspace names carry the id, status and preflight warn about
 DEB=debian-live-13.8.0-amd64-xfce.iso
 deb_sums() { printf '%s  debian-live-13.8.0-amd64-lxqt.iso\n%s *%s\n%s  %s.contents\n' aaa "$(printf deb | sha256sum | awk '{print $1}')" "$DEB" bbb "$DEB"; }
 reset_fake
-out=$(DEBIAN=1 run "state_init; check_state_target setup; curl() { $(declare -f deb_sums | sed 1,2d | sed '$d'); }; DEB=$DEB; fetch() { printf deb > \"\$2\"; }; seed_debian") || fail "seeding Debian failed: $out"
+out=$(DEBIAN=1 run 'state_init; check_state_target setup; curl() { deb_sums; }; fetch() { printf deb > "$2"; }; seed_debian') || fail "seeding Debian failed: $out"
 grep -qE "^datastore.upload .* crucible-dev-xyz/caster/iso/$DEB$" "$FAKE/log" || fail "the Xfce ISO named in SHA256SUMS was not uploaded to the sandbox: $(cat "$FAKE/log")"
 grep -qE "^vm.create .*-c 2 -m 2048 -g debian11_64Guest .*\[ds\] crucible-dev-xyz/caster/iso/$DEB crucible-test-xyz-debian$" "$FAKE/log" || fail "the Debian VM was not made in the sandbox from that ISO: $(cat "$FAKE/log")"
 jq -e --arg p "crucible-dev-xyz/caster/iso/$DEB" '(.files | index($p)) and any(.vms[]; .name == "crucible-test-xyz-debian" and .uuid)' "$WORK/state.json" >/dev/null || fail "the Debian ISO and VM were not recorded for clean: $(cat "$WORK/state.json")"
