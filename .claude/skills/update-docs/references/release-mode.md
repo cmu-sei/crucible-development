@@ -1,0 +1,235 @@
+# Release Mode
+
+Document what changed in app releases: one draft docs PR per app guide, covering every release
+since that guide was last documented, checked by verification subagents, and linking every
+release it documents. Screenshots the releases probably made stale are flagged in the PR and the
+report, and recaptured only when the user asks.
+
+**Arguments:** targets as `scripts/docs-range.sh` takes them (`blueprint`, `cite.ui`, `vm`, `all`,
+or a repository name), and `--to <Repo>=<tag>` to document a specific release instead of the
+latest. create-releases passes one `--to` per release it published. `--dry-run` does everything
+except push and open PRs (see step 6).
+
+## How the work is split
+
+You (the session running this skill) orchestrate. Subagents can't ask the user anything, so every
+decision that needs the user happens in steps 1 and 2, before any subagent starts. After that,
+each guide gets these agents, with briefs in this directory:
+
+| Role | Model | Does | Brief |
+|---|---|---|---|
+| Writer | your own model | researches the releases, edits the docs, flags stale screenshots, fixes findings, opens the PR | [writer-brief.md](writer-brief.md) |
+| Coverage verifier | `sonnet` | lists the releases' user-visible changes on its own, then checks the docs cover them | [verifier-briefs.md](verifier-briefs.md) |
+| Accuracy verifier | `sonnet` | checks every changed claim against the code at the tag, from a written claims list | [verifier-briefs.md](verifier-briefs.md) |
+| Permissions and conditions verifier | `sonnet` | checks who-can claims at both the UI gate and the API, and when each control the docs use is shown and enabled | [verifier-briefs.md](verifier-briefs.md) |
+| Capturer | `sonnet` | only when the user asks to recapture: takes the flagged screenshots and swaps them in | [capturer-brief.md](capturer-brief.md) |
+
+Why it's split this way:
+
+- **The writer's judgment is the product,** so it runs on your model and does its own research.
+  It has to stand behind every statement, so a separate researcher only makes it check the same
+  code twice. That was tried and cost more.
+- **Verification is independent.** No verifier sees the writer's reasoning, only the code and the
+  docs diff, so a miss in one doesn't carry into the check. The coverage verifier lists the
+  release's changes while the writer works, so verification adds little time at the end.
+- **Why permissions and conditions get their own verifier.** Reviewers of docs PRs most often
+  catch claims that hold at one layer only ("any signed-in user can", when the UI hides the
+  page) and steps that leave out when a control is hidden or disabled. Checking those means
+  following each condition through the template and the API, and in testing an accuracy
+  verifier given these rows as well left them unchecked. A separate verifier with only these
+  rows checks them.
+- **Why verifiers aren't on Haiku.** In a test with 8 errors planted in a real docs diff, Haiku
+  verifiers caught 2 or 3, with or without a claims list, and marked some of the wrong claims
+  as verified. Sonnet with the claims list caught 6 and 8. A verifier is only worth running if
+  it catches errors, and a Sonnet pass costs about a dollar.
+- **Screenshots wait for the user.** Capturing means a running app at the release tags, clean
+  demo data and careful framing. It was the slowest and most expensive part of a run, and it
+  often needs a person's eye anyway. Flagging the stale ones costs almost nothing.
+
+Writers and verifiers are long-lived: you continue each one with `SendMessage`, so it keeps its
+context. Every agent runs in the background and notifies you when it's done. Don't schedule
+wakeups, check-ins or polling loops while you wait: a pending wakeup keeps the session open after
+the work is finished.
+
+Keep your own context light. You pass findings between agents and decide disputes, so you don't
+need to read the release diffs or view images yourself.
+
+## Markers: `docs-releases/<app>.json`
+
+Each guide has a marker file at the docs repo root, outside `docs/`, so MkDocs doesn't publish it.
+It maps each repository to the release the guide was last documented for:
+
+```json
+{
+  "Blueprint.Api": "1.10.0",
+  "Blueprint.Ui": "1.12.0"
+}
+```
+
+A docs PR updates its guide's marker on the same branch as the docs, so the marker on `origin/main`
+moves only when documentation actually merges. If a release is never documented, or its docs PR
+is closed, the next run still starts from the last documented release and covers the skipped
+ones. There's one file per guide because a release run can open several docs PRs at once, and
+separate files don't conflict. The marker records the text being current for that release.
+Stale screenshots flagged in the PR don't hold it back.
+
+When a guide has no relevant changes, don't open a PR just to move the marker. The next run
+reviews that range again, which costs little. Say so in the report.
+
+## 1. Range
+
+Run `scripts/docs-range.sh <targets> [--to ...]`. For each guide it prints the marker on
+`origin/main`, each repository's documented release, the target release and the releases in
+between, the local clone's state against the target tag, and open docs PRs touching the guide.
+It exits 3 when a GitHub call failed; rerun it before deciding anything about that repository.
+
+Drop repositories that are up to date, and guides with nothing left. Show the user a short table
+of guide, repository, documented release, target, releases in range, and open docs PRs. This
+table is information, not a question.
+
+## 2. Settle what the user must decide
+
+Ask once, with AskUserQuestion, combining what applies:
+
+- **Baseline for a repository with no marker** (`NEEDS-BASELINE`). Recommend the release just
+  before the target (the script prints it), so this run documents only the target release.
+  From create-releases, that's the "last release" its survey showed. Let the user name an older
+  release if the docs are known to be further behind.
+- **An open `[RELEASE-MODE]` docs PR for the same guide** (it edits the guide's marker). Recommend
+  updating that PR: the writer works on its branch, extends it to the new target, and refreshes
+  the description. A second PR would conflict on the marker and the same sections.
+
+Other people's open PRs that touch the guide aren't a question. Pass them to the writer. If one
+of them already documents a change in the range, the writer leaves that change to it, and the PR
+says so.
+
+## 3. Start each guide
+
+For each guide, create its worktree from the latest `origin/main`, on a new branch that doesn't
+track it, so a push can't land on `main`. Name the branch after what it documents, so it's
+unique and readable: `docs/<app>-` followed by each repository's short name and target, for
+example `docs/player-api-3.10.0-ui-3.7.0` or `docs/player-vm-ui-3.10.1`.
+
+```bash
+git -C /mnt/data/crucible/crucible-docs fetch origin
+git -C /mnt/data/crucible/crucible-docs worktree add --no-track \
+  -b <branch> /tmp/update-docs/<app>/crucible-docs origin/main
+```
+
+Keep `/docs/` out of the worktree path. The docs repo's `no-empty-sections` lint rule applies to
+any file whose path contains `/docs/`, so a worktree at `.../<app>/docs` makes it flag
+`README.md` and `CLAUDE.md`. When step 2 chose to update an open release-mode PR, check out that
+PR's branch in the worktree instead.
+
+Then, in one turn and for every guide, spawn:
+
+- the **writer**, with [writer-brief.md](writer-brief.md) filled in;
+- the **coverage verifier, phase A**: it lists the releases' user-visible changes from the code,
+  without the docs. Its brief is in [verifier-briefs.md](verifier-briefs.md).
+
+## 4. Verify
+
+When a writer reports with a commit, start both of these in one turn:
+
+- the **accuracy verifier**, pinned to the writer's commit. For a diff that adds more than about
+  300 lines, split it by heading across up to 3 verifiers.
+- the **permissions and conditions verifier**, pinned to the same commit, over the whole diff.
+- **phase B of the coverage verifier**: `SendMessage` it the worktree and the writer's commit.
+
+When a writer reports that there's nothing to document, it has committed nothing. Still run
+phase B, so that "nothing to document" gets checked too.
+
+## 5. Reconcile and fix
+
+For each guide, merge the verifier findings:
+
+- **Out of scope:** drop findings about text the branch didn't change and the release didn't
+  affect. Docs that were already wrong outside the release's scope stay out of scope. Keep them as
+  a "Noticed, out of scope" list for the PR body.
+- **Coverage gaps:** compare them with the writer's `skip` decisions. Decide from the evidence;
+  don't just take one side's word. When the release did change what a gap describes, it gets
+  documented. A wrong suggested location or a section the guide doesn't have yet isn't a reason
+  to skip it: document it in the right place, and add a short section if one is needed. Skip a
+  gap only when the release didn't change the behavior, or users can't see it.
+- **Stale screenshots** a verifier names that the writer didn't flag go onto the writer's list.
+- **Questions** (code that may be unintended) go to the writer for `questions.md` and the PR's
+  "Docs or code?" section. The docs still have to describe what ships, so a QUESTION that also
+  shows the docs are wrong gets fixed like any other finding. Keep `(security)` questions out of
+  the PR and give them to the user in your report.
+- Send the rest to the writer with `SendMessage`. It fixes each one or rebuts it with evidence
+  from the code at the tag.
+
+Once the fixes are committed, resume each verifier that raised a fixed finding with `SendMessage`
+to confirm the fix. Two rounds at most. Whatever is still disputed goes into the PR's Technical
+details as "Not settled", with both positions, and into your report.
+
+## 6. Open the PRs
+
+Tell each writer to open its PR (phase 3 of its brief). It pushes, runs the crucible-pr skill's
+review, and opens a draft PR with the body from [pr-body.md](pr-body.md), including the list of
+screenshots that may need recapturing. Writers do this in parallel.
+
+With `--dry-run`, writers don't push and don't run crucible-pr. Each one writes its PR body to
+`/tmp/update-docs/<app>/pr-body.md` and keeps its branch local.
+
+## 7. Report, and offer to recapture
+
+End with:
+
+- a table of each guide: PR link (or dry-run body path), releases documented, docs sections
+  changed, screenshots flagged, questions, and verifier results (findings, fixed, rebutted, not
+  settled);
+- the screenshots that may need recapturing, per guide: file, section, and what changed in
+  the view;
+- guides with nothing to document, and a note that their marker didn't move, so the next run
+  reviews that range again;
+- the "Docs or code?" questions per guide, and separately any marked `(security)`, which are
+  in no PR;
+- the "Noticed, out of scope" lists, briefly, as candidates for an audit-mode run.
+
+Then, if any screenshots were flagged, ask with AskUserQuestion whether to recapture them now:
+all of them, the ones the user picks, or none. None leaves them as the PR says, for a person
+to recapture later. Remove the docs worktrees with `git worktree remove` once their branches
+are pushed, unless the user wants a recapture, which needs them. Keep them for a dry run.
+
+## 8. Recapture (only when the user asks)
+
+1. **The clones must serve the release.** `docs-range.sh` shows each clone's branch, whether it's
+   clean, and how far it is from the target tag. "at <tag>" or "0 files differ" is ready.
+   Otherwise the app would show something other than the release. Changing a clone's checkout
+   changes the user's working tree, so ask before checking out the tag, detached, in the clean
+   clones that need it. Never stash, reset or discard anyone's changes. Note each clone's
+   original branch, and restore it at the end.
+2. **Aspire must be running** with the guide's API and UI resources healthy (the Aspire MCP
+   `list_resources` tool or `aspire describe`). Start or restart it with the aspire-orchestration
+   skill. To launch only the apps you need, set `Launch__AddAllApplications=false` and
+   `Launch__<App>=true` (for example `Launch__Cite=true`) in the environment of `aspire start`.
+   That leaves the user's appsettings alone.
+3. **After changing a UI clone's checkout,** delete that UI's `dist/` directory and restart its
+   resource. In the default prod UI mode, Aspire serves the built `dist/browser` and doesn't
+   rebuild just because the checkout changed. Wait for healthy resources with
+   `aspire wait <resource>`.
+4. Spawn one **capturer** per guide, with [capturer-brief.md](capturer-brief.md), the UI URL and
+   the writer's flagged list. It captures with `scripts/capture.mjs`, swaps the images in under
+   versioned names, and commits.
+5. Spawn an **accuracy verifier** with the scope "screenshots only" for the images it committed.
+   Send problems back to the capturer.
+6. Tell the writer to push and refresh the PR body: the Screenshots section becomes before/after
+   tables from `scripts/screenshot_table.py`, keeping any flagged screenshots that weren't
+   recaptured. It updates the body with `gh pr edit`.
+7. Put each clone you checked out back on its original branch, and restart those resources.
+
+## Pitfalls
+
+- **Documenting `main` instead of the release.** Code merged after the target tag isn't released.
+  Every agent reads the code at the tag (`git show <tag>:<path>`, `git grep <term> <tag>`), not the
+  clone's working tree.
+- **One PR per release instead of per guide.** API and UI releases for the same app change the
+  same page. One PR per guide links all its releases and avoids conflicts.
+- **Lint errors that were already there.** `lint-docs.sh` can fail on `main` itself. The branch
+  must add no errors: every error in a file it changed gets fixed, and errors that `origin/main`
+  already has in files the branch didn't touch are reported, not fixed.
+- **Agents sharing a browser.** The Playwright MCP server is one browser that every agent shares.
+  Capturers use `scripts/capture.mjs`, which starts its own.
+- **Pushing.** `git push` over HTTPS has no stored credentials. Push with
+  `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -u origin <branch>`.

@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Copyright 2026 Carnegie Mellon University. All Rights Reserved.
+# Released under a MIT (SEI)-style license. See LICENSE.md in the project root for license information.
+#
+# For update-docs release mode. For each app guide in the docs repo, report:
+#   - the release each of its repositories was last documented at
+#     (docs-releases/<app>.json on the docs repo's origin/main),
+#   - the release to document now and every release in between,
+#   - the local clone's state against that release (for screenshots),
+#   - open docs PRs that touch the same guide.
+# Read-only, apart from fetching tags into the local clones and origin/main into the docs clone.
+#
+# Usage:
+#   docs-range.sh [--to <Repo>=<tag>]... [<target>...]
+#
+# Targets (case-insensitive):
+#   all                         every app guide below
+#   <app>                       every repository of that guide
+#   <project>.api|<project>.ui  one repository (create-releases names, e.g. cite.ui, vm.api)
+#   <Repo>                      one repository by its GitHub name, e.g. Blueprint.Ui, topomojo-ui
+#   vm, console                 Vm.Api + Vm.Ui, Console.Ui (documented in the player guide)
+# Apps: alloy blueprint caster cite gallery player steamfitter topomojo gameboard
+#
+# --to pins the release to document for one repository and adds it to the targets.
+# Without --to, a repository's target is its latest application release.
+#
+# Exit status: 0; 2 for a bad target or --to; 3 when a GitHub call failed after its retries.
+
+set -uo pipefail
+
+ORG=cmu-sei
+DOCS_GH=cmu-sei/crucible
+CRUCIBLE_ROOT=${CRUCIBLE_ROOT:-/mnt/data/crucible}
+DOCS=${DOCS_CLONE:-$CRUCIBLE_ROOT/crucible-docs}
+APPS=(alloy blueprint caster cite gallery player steamfitter topomojo gameboard)
+
+declare -A APP_REPOS=(
+  [alloy]="Alloy.Api Alloy.Ui" [blueprint]="Blueprint.Api Blueprint.Ui"
+  [caster]="Caster.Api Caster.Ui" [cite]="CITE.Api CITE.Ui" [gallery]="Gallery.Api Gallery.Ui"
+  [player]="Player.Api Player.Ui Vm.Api Vm.Ui Console.Ui"
+  [steamfitter]="Steamfitter.Api Steamfitter.Ui" [topomojo]="TopoMojo topomojo-ui"
+  [gameboard]="Gameboard gameboard-ui"
+)
+# create-releases project names that aren't app names.
+declare -A PROJECT_REPOS=( [vm]="Vm.Api Vm.Ui" [console]="Console.Ui" )
+declare -A API=(
+  [alloy]=Alloy.Api [blueprint]=Blueprint.Api [caster]=Caster.Api [cite]=CITE.Api
+  [gallery]=Gallery.Api [player]=Player.Api [vm]=Vm.Api [steamfitter]=Steamfitter.Api
+  [topomojo]=TopoMojo [gameboard]=Gameboard
+)
+declare -A UI=(
+  [alloy]=Alloy.Ui [blueprint]=Blueprint.Ui [caster]=Caster.Ui [cite]=CITE.Ui
+  [gallery]=Gallery.Ui [player]=Player.Ui [vm]=Vm.Ui [console]=Console.Ui
+  [steamfitter]=Steamfitter.Ui [topomojo]=topomojo-ui [gameboard]=gameboard-ui
+)
+declare -A CLONE=(
+  [Alloy.Api]=alloy/alloy.api [Alloy.Ui]=alloy/alloy.ui
+  [Blueprint.Api]=blueprint/blueprint.api [Blueprint.Ui]=blueprint/blueprint.ui
+  [Caster.Api]=caster/caster.api [Caster.Ui]=caster/caster.ui
+  [CITE.Api]=cite/cite.api [CITE.Ui]=cite/cite.ui
+  [Gallery.Api]=gallery/gallery.api [Gallery.Ui]=gallery/gallery.ui
+  [Player.Api]=player/player.api [Player.Ui]=player/player.ui
+  [Vm.Api]=player/vm.api [Vm.Ui]=player/vm.ui [Console.Ui]=player/console.ui
+  [Steamfitter.Api]=steamfitter/steamfitter.api [Steamfitter.Ui]=steamfitter/steamfitter.ui
+  [TopoMojo]=topomojo/topomojo [topomojo-ui]=topomojo/topomojo-ui
+  [Gameboard]=gameboard/gameboard [gameboard-ui]=gameboard/gameboard-ui
+)
+declare -A REPO_APP=() REPO_BY_LC=()
+for a in "${APPS[@]}"; do
+  for r in ${APP_REPOS[$a]}; do REPO_APP[$r]=$a; REPO_BY_LC[${r,,}]=$r; done
+done
+
+usage() { echo "usage: docs-range.sh [--to <Repo>=<tag>]... [all|<app>|<project>.api|<project>.ui|<Repo>]..." >&2; exit 2; }
+
+declare -A want=() pin=()
+add_repo() { want[$1]=1; }
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --to) [[ $# -ge 2 ]] || usage; spec=$2; shift 2 ;;
+    --to=*) spec=${1#--to=}; shift ;;
+    -h|--help) usage ;;
+    *)
+      t=${1,,}; shift
+      if [[ $t == all ]]; then for a in "${APPS[@]}"; do for r in ${APP_REPOS[$a]}; do add_repo "$r"; done; done
+      elif [[ -n ${APP_REPOS[$t]:-} ]]; then for r in ${APP_REPOS[$t]}; do add_repo "$r"; done
+      elif [[ -n ${PROJECT_REPOS[$t]:-} ]]; then for r in ${PROJECT_REPOS[$t]}; do add_repo "$r"; done
+      elif [[ $t == *.api && -n ${API[${t%.api}]:-} ]]; then add_repo "${API[${t%.api}]}"
+      elif [[ $t == *.ui && -n ${UI[${t%.ui}]:-} ]]; then add_repo "${UI[${t%.ui}]}"
+      elif [[ -n ${REPO_BY_LC[$t]:-} ]]; then add_repo "${REPO_BY_LC[$t]}"
+      else echo "error: unknown target '$t' (apps: ${APPS[*]}; or a repository name)" >&2; exit 2
+      fi
+      continue ;;
+  esac
+  lc=${spec%%=*}; lc=${lc,,}
+  r=${REPO_BY_LC[$lc]:-}
+  tag=${spec#*=}
+  if [[ -z $r || $spec != *=* || -z $tag ]]; then echo "error: bad --to '$spec' (want <Repo>=<tag>)" >&2; exit 2; fi
+  pin[$r]=$tag; add_repo "$r"
+done
+[[ ${#want[@]} -gt 0 ]] || usage
+
+retry() { # retry <cmd...>: GitHub drops connections now and then; an error must not read as "nothing"
+  local out attempt
+  for attempt in 1 2 3; do
+    if out=$("$@" 2>/dev/null); then printf '%s' "$out"; return 0; fi
+    [[ $attempt -lt 3 ]] && sleep $((attempt * 2))
+  done
+  return 1
+}
+vgt() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1) == "$1" ]]; } # $1 > $2
+
+errors=0
+if ! git -C "$DOCS" fetch origin main --quiet 2>/dev/null; then
+  echo "warning: couldn't fetch origin/main in $DOCS; markers below may be stale" >&2
+fi
+if ! prs=$(retry gh pr list -R "$DOCS_GH" --state open -L 200 --json number,title,headRefName,author,isDraft,files); then
+  prs='[]'; echo "warning: couldn't list open PRs in $DOCS_GH after 3 tries" >&2; errors=$((errors + 1))
+fi
+
+for a in "${APPS[@]}"; do
+  repos=()
+  for r in ${APP_REPOS[$a]}; do [[ -n ${want[$r]:-} ]] && repos+=("$r"); done
+  [[ ${#repos[@]} -gt 0 ]] || continue
+
+  echo "=== $a  (guide: docs/$a/index.md, marker: docs-releases/$a.json)"
+  marker=$(git -C "$DOCS" show "origin/main:docs-releases/$a.json" 2>/dev/null)
+  [[ -n $marker ]] && echo "marker on origin/main: $(jq -c . <<<"$marker")" || echo "marker on origin/main: MISSING"
+
+  app_status=UP-TO-DATE
+  for r in "${repos[@]}"; do
+    if ! tags=$(retry gh api "repos/$ORG/$r/releases?per_page=100" --jq \
+      '.[] | select(.draft|not) | select(.prerelease|not) | .tag_name | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))'); then
+      echo "$r: ERROR reading releases after 3 tries. Rerun: docs-range.sh $r"; errors=$((errors + 1)); continue
+    fi
+    tags=$(sort -V <<<"$tags" | sed '/^$/d')
+    if [[ -z $tags ]]; then echo "$r: no application releases"; continue; fi
+    latest=$(tail -1 <<<"$tags")
+    target=${pin[$r]:-$latest}
+    if ! grep -qxF "$target" <<<"$tags"; then
+      echo "$r: ERROR --to $target is not a published application release (latest is $latest)"; errors=$((errors + 1)); continue
+    fi
+    documented=""
+    [[ -n $marker ]] && documented=$(jq -r --arg r "$r" '.[$r] // empty' <<<"$marker")
+
+    if [[ -z $documented ]]; then
+      prev=$(awk -v t="$target" '$0==t{print p; exit} {p=$0}' <<<"$tags")
+      echo "$r: documented NONE -> target $target  NEEDS-BASELINE (the release before $target is ${prev:-none})"
+      [[ $app_status == NEEDS-BASELINE ]] || app_status=NEEDS-BASELINE
+    elif [[ $documented == "$target" ]] || vgt "$documented" "$target"; then
+      echo "$r: documented $documented, target $target: up to date"
+      continue
+    else
+      range=$(while read -r t; do vgt "$t" "$documented" && ! vgt "$t" "$target" && echo "$t"; done <<<"$tags" | tr '\n' ' ')
+      echo "$r: documented $documented -> target $target  releases: ${range% }"
+      [[ $app_status == NEEDS-BASELINE ]] || app_status=TO-DOCUMENT
+    fi
+    echo "  releases: https://github.com/$ORG/$r/releases (target: https://github.com/$ORG/$r/releases/tag/$target)"
+
+    clone="$CRUCIBLE_ROOT/${CLONE[$r]}"
+    if [[ ! -d $clone/.git ]]; then echo "  clone: NONE at $clone"; continue; fi
+    git -C "$clone" fetch origin --tags --quiet 2>/dev/null || echo "  warning: tag fetch failed in $clone"
+    tsha=$(git -C "$clone" rev-parse -q --verify "refs/tags/$target^{commit}")
+    if [[ -z $tsha ]]; then echo "  clone: $clone (tag $target not found locally)"; continue; fi
+    head=$(git -C "$clone" rev-parse HEAD)
+    branch=$(git -C "$clone" rev-parse --abbrev-ref HEAD)
+    dirty=$(git -C "$clone" status --porcelain --untracked-files=no | wc -l)
+    ndiff=$(git -C "$clone" diff --name-only "$tsha" HEAD | wc -l)
+    if [[ $head == "$tsha" ]]; then rel="at $target"
+    elif git -C "$clone" merge-base --is-ancestor "$tsha" HEAD; then rel="ahead of $target"
+    elif git -C "$clone" merge-base --is-ancestor HEAD "$tsha"; then rel="behind $target"
+    else rel="diverged from $target"; fi
+    state="clean"; [[ $dirty -gt 0 ]] && state="DIRTY: $dirty tracked files modified"
+    echo "  clone: $clone  branch: $branch  head: ${head:0:7} ($state)  $rel, $ndiff files differ from the tag"
+  done
+
+  open=$(jq -r --arg a "$a" '
+    .[] | select(any(.files[]?.path; startswith("docs/\($a)/") or . == "docs-releases/\($a).json"))
+    | "  #\(.number) \(.author.login) \(.headRefName)\(if .isDraft then " (draft)" else "" end)\(if any(.files[]?.path; . == "docs-releases/\($a).json") then " [RELEASE-MODE]" else "" end): \(.title)"' <<<"$prs")
+  if [[ -n $open ]]; then echo "open docs PRs touching this guide:"; echo "$open"; else echo "open docs PRs touching this guide: none"; fi
+  echo "status: $app_status"
+  echo
+done
+
+echo "--- errors: $errors"
+[[ $errors -eq 0 ]] || exit 3

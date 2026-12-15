@@ -1,0 +1,125 @@
+#!/usr/bin/env node
+// Copyright 2026 Carnegie Mellon University. All Rights Reserved.
+// Released under a MIT (SEI)-style license. See LICENSE.md in the project root for license information.
+//
+// Take a docs guide's screenshots in one run, from a spec file, so a capturer agent doesn't drive the
+// browser one click at a time. Logs in through Keycloak once, then for each shot: opens the URL, runs
+// its steps, waits for the page to settle, and screenshots the page or one element.
+//
+// Usage: node capture.mjs <spec.json> [--only name1,name2]
+//
+// Spec:
+// {
+//   "baseUrl": "http://localhost:4721",          // the UI
+//   "outDir": "/tmp/update-docs/cite/img",
+//   "username": "admin", "password": "admin",     // optional, these are the defaults
+//   "viewport": { "width": 1920, "height": 1080 }, // optional default
+//   "colorScheme": "light",                        // optional: light | dark
+//   "hide": ["text=/UI \\d+\\.\\d+\\.\\d+/"],      // optional: elements hidden in every shot (dev-only text)
+//   "shots": [
+//     {
+//       "name": "AddEvaluation-v6.png",
+//       "url": "/admin",                           // relative to baseUrl, or absolute
+//       "steps": [                                 // optional, run in order
+//         { "click": "role=button[name='Evaluations']" },
+//         { "click": "role=button[name='Add Evaluation']" },
+//         { "fill": "role=textbox[name='Description']", "value": "Ransomware tabletop" },
+//         { "press": "Escape" },
+//         { "wait": "mat-dialog-container" },        // selector to wait for
+//         { "waitMs": 500 },
+//         { "eval": "document.querySelector('.x')?.remove()" }
+//       ],
+//       "element": "mat-dialog-container",        // optional: crop to this element
+//       "viewport": { "height": 1300 },            // optional per-shot override
+//       "fullPage": false                          // optional
+//     }
+//   ]
+// }
+// Selectors are Playwright selectors: CSS, "text=...", or "role=button[name='Save']".
+//
+// Prints one JSON line per shot ({name, ok, file | error, url}) and exits 1 if any shot failed. A failed
+// shot also saves <name>.error.png with what the page showed, so the agent can see why.
+
+import { createRequire } from 'node:module';
+import { readFileSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
+
+const require = createRequire(path.join(process.env.PLAYWRIGHT_DIR || '/mnt/data/crucible/crucible-tests', 'package.json'));
+const { chromium } = require('playwright');
+
+const args = process.argv.slice(2);
+if (!args[0]) { console.error('usage: node capture.mjs <spec.json> [--only name1,name2]'); process.exit(2); }
+const spec = JSON.parse(readFileSync(args[0], 'utf8'));
+const onlyIdx = args.indexOf('--only');
+const only = onlyIdx >= 0 ? new Set(args[onlyIdx + 1].split(',')) : null;
+const base = spec.baseUrl.replace(/\/$/, '');
+const outDir = spec.outDir || path.dirname(path.resolve(args[0]));
+mkdirSync(outDir, { recursive: true });
+const defaultViewport = { width: 1920, height: 1080, ...(spec.viewport || {}) };
+
+const browser = await chromium.launch();
+const context = await browser.newContext({
+  viewport: defaultViewport, colorScheme: spec.colorScheme || 'light', ignoreHTTPSErrors: true,
+});
+const page = await context.newPage();
+
+async function settle() {
+  await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+  // Wait out spinners and progress bars, if the app shows any.
+  await page.locator('mat-spinner, mat-progress-spinner, mat-progress-bar, .loading').first()
+    .waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+  await page.waitForTimeout(300);
+}
+
+const onKeycloak = () => page.url().includes('/realms/');
+
+async function login() {
+  await page.goto(base, { waitUntil: 'domcontentloaded' });
+  // The app redirects to Keycloak from script after it loads, so the first URL proves nothing.
+  await page.waitForURL(/\/realms\//, { timeout: 15000 }).catch(() => {});
+  if (onKeycloak()) {
+    await page.fill('#username', spec.username || 'admin');
+    await page.fill('#password', spec.password || 'admin');
+    await page.click('#kc-login');
+    await page.waitForURL(u => u.href.startsWith(base) && !u.href.includes('auth-callback'), { timeout: 30000 });
+  }
+  await settle();
+  if (onKeycloak()) throw new Error(`still on the Keycloak login page after logging in: ${page.url()}`);
+}
+
+await login();
+let failed = 0;
+for (const shot of spec.shots) {
+  if (only && !only.has(shot.name)) continue;
+  const file = path.join(outDir, shot.name);
+  try {
+    await page.setViewportSize({ ...defaultViewport, ...(shot.viewport || {}) });
+    const url = /^https?:/.test(shot.url) ? shot.url : base + (shot.url.startsWith('/') ? '' : '/') + shot.url;
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await settle();
+    if (onKeycloak()) { await login(); await page.goto(url, { waitUntil: 'domcontentloaded' }); await settle(); }
+    if (onKeycloak()) throw new Error('redirected to the Keycloak login page');
+    for (const s of shot.steps || []) {
+      if (s.click) await page.locator(s.click).first().click({ timeout: 10000 });
+      else if (s.fill) await page.locator(s.fill).first().fill(s.value ?? '', { timeout: 10000 });
+      else if (s.press) await page.keyboard.press(s.press);
+      else if (s.wait) await page.locator(s.wait).first().waitFor({ timeout: 15000 });
+      else if (s.waitMs) await page.waitForTimeout(s.waitMs);
+      else if (s.eval) await page.evaluate(s.eval);
+      await settle();
+    }
+    for (const h of spec.hide || []) {
+      await page.locator(h).evaluateAll(els => els.forEach(e => { e.style.visibility = 'hidden'; })).catch(() => {});
+    }
+    if (onKeycloak()) throw new Error('on the Keycloak login page, not the app');
+    if (shot.element) await page.locator(shot.element).first().screenshot({ path: file, timeout: 10000 });
+    else await page.screenshot({ path: file, fullPage: !!shot.fullPage });
+    console.log(JSON.stringify({ name: shot.name, ok: true, file, url: page.url() }));
+  } catch (e) {
+    failed++;
+    await page.screenshot({ path: file.replace(/\.png$/, '.error.png') }).catch(() => {});
+    console.log(JSON.stringify({ name: shot.name, ok: false, error: String(e.message).split('\n')[0], url: page.url() }));
+  }
+}
+await browser.close();
+process.exit(failed ? 1 : 0);

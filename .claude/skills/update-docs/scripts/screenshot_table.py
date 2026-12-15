@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+# Copyright 2026 Carnegie Mellon University. All Rights Reserved.
+# Released under a MIT (SEI)-style license. See LICENSE.md in the project root for license information.
+
+"""Before/after screenshot tables for a docs PR body.
+
+Run inside the docs worktree:
+
+    screenshot_table.py <base> <head> [--repo cmu-sei/crucible] [--local DIR]
+
+Finds every image under docs/**/img/ that the branch adds, deletes, renames, or modifies
+between <base> and <head>. It pairs a deleted `name.png` or `name-vN.png` with the added
+`name-vM.png` (the update-docs versioning rule), and prints one Markdown section per screenshot:
+the doc heading it sits under, its alt text, and a two-column Before | After table.
+
+Images are linked as raw.githubusercontent.com URLs pinned to <base> and <head>, so they keep
+working after the PR merges and the old file is gone. <head> must be pushed first; the script
+refuses otherwise. With --local DIR it instead copies both versions into DIR and links them by
+relative path, for previewing a run that doesn't push.
+
+Exit status: 0 (prints nothing when no screenshots changed); 1 when <head> isn't pushed.
+"""
+import argparse
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+IMG = re.compile(r"^docs/.+/img/[^/]+\.(png|jpe?g|gif|webp|svg)$", re.I)
+VERSION = re.compile(r"-v\d+$")
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+
+
+def stem_key(path: str) -> str:
+    p = Path(path)
+    return str(p.parent / VERSION.sub("", p.stem))
+
+
+def reference(commit: str, path: str):
+    """(markdown file, heading, alt text) of the first doc that references the image at commit."""
+    name = Path(path).name
+    try:
+        hits = git("grep", "-n", "-F", f"img/{name}", commit, "--", "docs").splitlines()
+    except subprocess.CalledProcessError:
+        return None, None, None
+    if not hits:
+        return None, None, None
+    _, md, line, text = hits[0].split(":", 3)
+    alt = re.search(r"!\[([^\]]*)\]\([^)]*" + re.escape(name), text)
+    lines = git("show", f"{commit}:{md}").splitlines()[: int(line)]
+    heading = next((l.lstrip("#").strip() for l in reversed(lines) if re.match(r"^#{1,6} ", l)), None)
+    return md, heading, alt.group(1) if alt else None
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("base")
+    ap.add_argument("head")
+    ap.add_argument("--repo", default="cmu-sei/crucible", help="owner/name the head commit is pushed to")
+    ap.add_argument("--local", metavar="DIR", help="copy images into DIR and link them relatively")
+    a = ap.parse_args()
+    base, head = git("rev-parse", a.base).strip(), git("rev-parse", a.head).strip()
+
+    if not a.local and not git("branch", "-r", "--contains", head).strip():
+        print(f"error: {head[:7]} isn't on any remote branch; push it first (or use --local)", file=sys.stderr)
+        return 1
+
+    added, deleted, pairs = {}, {}, []
+    for row in git("diff", "--name-status", "-M50%", base, head, "--", "docs").splitlines():
+        status, *paths = row.split("\t")
+        if not all(IMG.match(p) for p in paths):
+            continue
+        if status.startswith("R"):
+            pairs.append((paths[0], paths[1]))
+        elif status == "M":
+            pairs.append((paths[0], paths[0]))
+        elif status == "A":
+            added[stem_key(paths[0])] = paths[0]
+        elif status == "D":
+            deleted[stem_key(paths[0])] = paths[0]
+    for key in sorted(set(added) & set(deleted)):
+        pairs.append((deleted.pop(key), added.pop(key)))
+    pairs += [(None, p) for p in sorted(added.values())] + [(p, None) for p in sorted(deleted.values())]
+    if not pairs:
+        return 0
+
+    def url(commit: str, path: str) -> str:
+        if not a.local:
+            return f"https://raw.githubusercontent.com/{a.repo}/{commit}/{path}"
+        out = Path(a.local) / ("before" if commit == base else "after") / path
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out, "wb") as f:
+            f.write(subprocess.run(["git", "show", f"{commit}:{path}"], check=True, capture_output=True).stdout)
+        return str(out.relative_to(a.local))
+
+    def cell(commit, path, alt, missing):
+        if path is None:
+            return f"_{missing}_"
+        return f'<img src="{url(commit, path)}" alt="{(alt or Path(path).name).replace(chr(34), "")}">'
+
+    out = []
+    for old, new in sorted(pairs, key=lambda p: p[1] or p[0]):
+        md_new, heading_new, alt_new = reference(head, new) if new else (None, None, None)
+        md_old, heading_old, alt_old = reference(base, old) if old else (None, None, None)
+        md, heading, alt = (md_new, heading_new, alt_new) if new else (md_old, heading_old, alt_old)
+        names = " -> ".join(f"`{Path(p).name}`" for p in (old, new) if p) if old != new else f"`{Path(new).name}`"
+        kind = "new" if old is None else "removed" if new is None else "updated"
+        where = f"{heading} ({md})" if heading else (md or (new or old))
+        out += [f"#### {where}", "", f"{kind}: {names}" + (f" - {alt}" if alt else ""), "",
+                "| Before | After |", "| --- | --- |",
+                f"| {cell(base, old, alt_old, 'none: new screenshot')} | {cell(head, new, alt_new, 'removed')} |", ""]
+    print("\n".join(out).rstrip())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
