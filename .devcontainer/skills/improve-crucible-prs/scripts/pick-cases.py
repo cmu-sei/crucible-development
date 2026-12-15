@@ -37,6 +37,8 @@ def main():
     ap.add_argument("--clean", type=int, default=1)
     ap.add_argument("--seed", type=int, default=None)
     a = ap.parse_args()
+    if a.held_out < 1:
+        sys.exit("pick-cases.py: --held-out must be at least 1; without held-out cases the replay only fits the change")
     rd = Path(a.run_dir)
     out = rd / "cases.json"
     if out.exists():

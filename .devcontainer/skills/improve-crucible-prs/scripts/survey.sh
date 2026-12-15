@@ -3,7 +3,7 @@
 #
 #   survey.sh [--days N | --since YYYY-MM-DD] [--until YYYY-MM-DD] [--org cmu-sei] <out-dir>
 #
-# Writes <out-dir>/prs.jsonl (one object per crucible-pr PR) and <out-dir>/summary.tsv, and prints the count.
+# Writes <out-dir>/prs.jsonl (one object per crucible-pr PR) and prints the count.
 # A crucible-pr PR is one whose body carries the `<!-- crucible-pr: head=<sha> -->` marker.
 # Default window: the last 30 days. Read-only on GitHub.
 set -euo pipefail
@@ -89,8 +89,4 @@ jq -c '
      signals: (([$hr[] | select(.state == "CHANGES_REQUESTED")] | length) + ($hrc | length) + ($hc | length) + ($after | length))}' \
   "$raw" | jq -sc 'unique_by(.url)[]' >"$out/prs.jsonl"
 
-{ printf 'repo\tnumber\ttier\treviewers\tstate\thuman_reviews\tchanges_requested\treview_comments\tcomments\tcommits_after_open\tclosely_reviewed\tsignals\n'
-  jq -r '[.repo, .number, .tier // "", (.reviewers | join(" + ")), .state, .human_reviews, .changes_requested,
-          .human_review_comments, .human_comments, .commits_after_open, .closely_reviewed, .signals] | @tsv' "$out/prs.jsonl"
-} >"$out/summary.tsv"
 echo "$(wc -l <"$out/prs.jsonl") crucible-pr PRs in $org from $since to $until (with signals: $(jq -s '[.[] | select(.signals > 0)] | length' "$out/prs.jsonl"))"

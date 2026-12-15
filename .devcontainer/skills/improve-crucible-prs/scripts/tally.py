@@ -4,7 +4,7 @@
     tally.py <run-dir>
 
 Reads cases.json, cases/<id>/case.json, labels/<id>.json, grades/<id>.json and the run dirs under runs/.
-Prints markdown tables and the verdict, writes verdict.json, and exits 0 when the candidate passes, 1 when
+Prints markdown tables and the verdict, and exits 0 when the candidate passes, 1 when
 it doesn't, 2 on missing or malformed input.
 
 The bar: across all cases, with every run grading each known defect by the best grade any of that run's
@@ -174,9 +174,6 @@ def main():
         print(f"  lower on: {', '.join(worse)}")
     print(f"\nVerdict: {'the candidate passes' if passed else 'the candidate does not pass'} "
           f"({tot['baseline']:g} -> {tot['candidate']:g} caught; not-real {nz['baseline']} -> {nz['candidate']}, limit {noise_limit:g})")
-    (rd / "verdict.json").write_text(json.dumps({
-        "passed": passed, "checks": checks, "total": tot, "not_real": nz, "noise_limit": noise_limit,
-        "worse_cases": worse, "by_case": {s: dict(score[s]) for s in SIDES}}, indent=2) + "\n")
     sys.exit(0 if passed else 1)
 
 

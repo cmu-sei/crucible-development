@@ -4,7 +4,7 @@
 #   replay.sh skills <run-dir>                         copy this branch's crucible-review into skills/baseline and skills/candidate
 #   replay.sh diff <run-dir>                           write and print change.patch (candidate vs baseline)
 #   replay.sh first-body <owner/name> <pr>             print the PR's first title and body, as first posted
-#   replay.sh prepare <run-dir> <case-id> <owner/name> <pr> <head-sha> <tier>
+#   replay.sh prepare <run-dir> <case-id> <owner/name> <pr> <tier>
 #                                                      leak-free clone at the head the pre-PR reviewers saw
 #   replay.sh run <run-dir> <case-id> <side> <rep> <profile>
 #                                                      one sandboxed review.sh run (side: baseline|candidate)
@@ -61,16 +61,16 @@ case $cmd in
     ;;
 
   prepare)
-    [[ $# -eq 6 ]] || die "usage: replay.sh prepare <run-dir> <case-id> <owner/name> <pr> <head-sha> <tier>"
-    mkdir -p "$1"; rd=$(abs "$1") id=$2 repo=$3 pr=$4 head=$5 tier=$6
-    [[ $head =~ ^[0-9a-f]{40}$ ]] || die "give the full 40-character head SHA"
+    [[ $# -eq 5 ]] || die "usage: replay.sh prepare <run-dir> <case-id> <owner/name> <pr> <tier>"
+    mkdir -p "$1"; rd=$(abs "$1") id=$2 repo=$3 pr=$4 tier=$5
     [[ $tier =~ ^(low|medium|high)$ ]] || die "tier must be low, medium or high"
     url=https://github.com/$repo.git
     clone=$rd/sandbox/$id/repo tmp=$rd/cases/$id/tmp-bare
-    # The head the pre-PR reviewers saw is the marker in the body as first posted.
+    # The head the pre-PR reviewers saw is the marker in the body as first posted, not the current one.
     marker=$(bash "$0" first-body "$repo" "$pr" | grep -oE 'crucible-pr: head=[0-9a-f]{7,40}' | head -1 | cut -d= -f2) || true
     [[ -n $marker ]] || die "$repo#$pr's first body has no crucible-pr marker"
-    [[ $head == "$marker"* ]] || die "$head isn't the reviewed head: the first body's marker is $marker"
+    head=$(gh api "repos/$repo/commits/$marker" -q .sha) && [[ $head =~ ^[0-9a-f]{40}$ ]] \
+      || die "can't resolve the reviewed head $marker in $repo"
     [[ ! -e $clone ]] || die "$clone already exists"
     mkdir -p "$rd/cases/$id" "$rd/sandbox/$id"
     base=$(gh pr view "$pr" --repo "$repo" --json baseRefName -q .baseRefName) || die "can't read $repo#$pr"

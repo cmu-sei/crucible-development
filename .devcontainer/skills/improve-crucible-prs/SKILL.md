@@ -69,7 +69,7 @@ If you can't dispatch subagents (on Codex, for example), do the triage, case pre
 
 | Mistake | What happens |
 |---|---|
-| Replaying the merged head or the current body's marker | The reviewers see later fixes; `case-prep.md` takes the head from the first body version |
+| Replaying the merged head or the current body's marker | The reviewers see later fixes; `replay.sh prepare` takes the head from the first body version |
 | Cloning with `--shared`, `--reference` or a full clone | Later commits stay reachable; `replay.sh prepare` fetches only the head |
 | Running reviewers without the sandbox | They read today's repos under `/mnt/data/crucible`, the authoring transcripts in `$HOME`, or earlier replay output |
 | Choosing held-out cases after writing the change | The verdict only shows that the change fits the cases it was written from |
