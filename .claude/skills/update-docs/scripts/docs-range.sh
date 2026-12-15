@@ -24,7 +24,8 @@
 # --to pins the release to document for one repository and adds it to the targets.
 # Without --to, a repository's target is its latest application release.
 #
-# Exit status: 0; 2 for a bad target or --to; 3 when a GitHub call failed after its retries.
+# Exit status: 0; 2 for a bad target or --to; 3 when a GitHub call failed after its retries, the
+# docs clone couldn't be fetched, or a marker isn't valid.
 
 set -uo pipefail
 
@@ -111,7 +112,8 @@ vgt() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1) == "
 
 errors=0
 if ! git -C "$DOCS" fetch origin main --quiet 2>/dev/null; then
-  echo "warning: couldn't fetch origin/main in $DOCS; markers below may be stale" >&2
+  echo "error: couldn't fetch origin/main in $DOCS; the markers below may be stale" >&2
+  errors=$((errors + 1))
 fi
 if ! prs=$(retry gh pr list -R "$DOCS_GH" --state open -L 200 --json number,title,headRefName,author,isDraft,files); then
   prs='[]'; echo "warning: couldn't list open PRs in $DOCS_GH after 3 tries" >&2; errors=$((errors + 1))
@@ -123,12 +125,23 @@ for a in "${APPS[@]}"; do
   [[ ${#repos[@]} -gt 0 ]] || continue
 
   echo "=== $a  (guide: docs/$a/index.md, marker: docs-releases/$a.json)"
-  marker=$(git -C "$DOCS" show "origin/main:docs-releases/$a.json" 2>/dev/null)
-  [[ -n $marker ]] && echo "marker on origin/main: $(jq -c . <<<"$marker")" || echo "marker on origin/main: MISSING"
+  marker=""
+  if git -C "$DOCS" cat-file -e "origin/main:docs-releases/$a.json" 2>/dev/null; then
+    if ! marker=$(git -C "$DOCS" show "origin/main:docs-releases/$a.json" 2>/dev/null) ||
+       ! jq -e 'type == "object" and all(.[]; type == "string")' >/dev/null 2>&1 <<<"$marker"; then
+      echo "marker on origin/main: ERROR docs-releases/$a.json isn't a JSON object of release strings. Fix it before documenting $a."
+      errors=$((errors + 1)); echo; continue
+    fi
+    echo "marker on origin/main: $(jq -c . <<<"$marker")"
+  elif ! git -C "$DOCS" rev-parse -q --verify origin/main >/dev/null; then
+    echo "marker on origin/main: ERROR no origin/main in $DOCS"; errors=$((errors + 1)); echo; continue
+  else
+    echo "marker on origin/main: MISSING"
+  fi
 
   app_status=UP-TO-DATE
   for r in "${repos[@]}"; do
-    if ! tags=$(retry gh api "repos/$ORG/$r/releases?per_page=100" --jq \
+    if ! tags=$(retry gh api --paginate "repos/$ORG/$r/releases?per_page=100" --jq \
       '.[] | select(.draft|not) | select(.prerelease|not) | .tag_name | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))'); then
       echo "$r: ERROR reading releases after 3 tries. Rerun: docs-range.sh $r"; errors=$((errors + 1)); continue
     fi
@@ -164,12 +177,14 @@ for a in "${APPS[@]}"; do
     head=$(git -C "$clone" rev-parse HEAD)
     branch=$(git -C "$clone" rev-parse --abbrev-ref HEAD)
     dirty=$(git -C "$clone" status --porcelain --untracked-files=no | wc -l)
+    untracked=$(git -C "$clone" status --porcelain --untracked-files=normal | grep -c '^??')
     ndiff=$(git -C "$clone" diff --name-only "$tsha" HEAD | wc -l)
     if [[ $head == "$tsha" ]]; then rel="at $target"
     elif git -C "$clone" merge-base --is-ancestor "$tsha" HEAD; then rel="ahead of $target"
     elif git -C "$clone" merge-base --is-ancestor HEAD "$tsha"; then rel="behind $target"
     else rel="diverged from $target"; fi
-    state="clean"; [[ $dirty -gt 0 ]] && state="DIRTY: $dirty tracked files modified"
+    state="clean"
+    if [[ $dirty -gt 0 || $untracked -gt 0 ]]; then state="DIRTY: $dirty modified, $untracked untracked"; fi
     echo "  clone: $clone  branch: $branch  head: ${head:0:7} ($state)  $rel, $ndiff files differ from the tag"
   done
 

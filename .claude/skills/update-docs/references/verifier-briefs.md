@@ -60,6 +60,7 @@ Report only problems, then a one-line count:
 - `PARTIAL <Repo> #PR: <change>`: what the docs say, what's missing or wrong, and the evidence.
 - `STALE SCREENSHOT <file>`: what the release changed in that view, and the evidence.
 - `QUESTION <Repo> #PR: <change>`: why the code looks unintended, with evidence for both sides.
+  Add `(security)` when the gap would let someone past a permission or expose data.
 - `Checked: <n> user-visible changes, <m> problems, <q> questions.`
 
 Don't report docs that are wrong about things the release didn't change.

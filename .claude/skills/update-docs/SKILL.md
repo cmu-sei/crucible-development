@@ -45,7 +45,7 @@ read the mode's reference and follow it:
 - **Style.** Read the docs repo's `CLAUDE.md` and `style-guide.md` before writing. They cover voice,
   headings, procedures, bold UI names, admonitions and the Oxford comma. Match the guide you're
   editing: its heading depth, step format and field-table layout. Plain ASCII punctuation: no
-  smart quotes, no `›` for menu paths.
+  smart quotes, and `>` rather than a Unicode angle quote for menu paths.
 - **The released code is the truth.** Both modes document the code at a release tag: in release
   mode the release being documented, in audit mode each repository's latest release. Code merged
   after the tag isn't released, even if the running app shows it. Existing docs, Playwright
