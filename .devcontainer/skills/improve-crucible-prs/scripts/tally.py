@@ -86,6 +86,8 @@ def main():
     # A case whose runs failed twice is marked "excluded" (with a reason) and left out of both sides.
     plan = load(rd / "cases.json")
     all_cases = plan["cases"]
+    if not isinstance(plan.get("reps"), int) or plan["reps"] < 1:
+        fail("cases.json has no \"reps\": run-all records the runs per side it planned (or add \"reps\": N by hand)")
     cases = [c for c in all_cases if not c.get("excluded")]
     if not cases:
         fail("no cases left to tally")
@@ -136,13 +138,17 @@ def main():
                     fail(f"case {cid} run {label}: verdict '{o.get('verdict')}' for {o.get('finding')} isn't real, not_real or nit")
             ids = {str(f.get("id")) for f in load(rd / "grading" / cid / f"{label}.json").get("findings", [])
                    if f.get("id") is not None}
+            # Evidence is "<finding id>: <quote>": only the leading id counts, and only for a known defect the
+            # run caught or partly caught. A catch has to point at a finding the run actually made.
             ev_ids = {}
-            for gt_id, v in g.get("evidence", {}).items():
-                ev_ids[gt_id] = set(re.findall(r"\b[A-Za-z]*\d+\b", str(v))) & ids
-            # A catch has to point at a finding the run actually made.
             for gt_id, grade in g.get("grades", {}).items():
-                if grade in ("caught", "partial") and not ev_ids.get(gt_id):
-                    fail(f"case {cid} run {label}: {gt_id} is {grade} without evidence naming one of the run's findings")
+                if grade not in ("caught", "partial"):
+                    continue
+                lead = re.match(r"\s*([A-Za-z]*\d+)\s*:", str(g.get("evidence", {}).get(gt_id, "")))
+                if not lead or lead.group(1) not in ids:
+                    fail(f"case {cid} run {label}: {gt_id} is {grade} without evidence that starts with one of the "
+                         "run's finding ids (\"F3: ...\")")
+                ev_ids[gt_id] = {lead.group(1)}
             cited = {o.get("finding") for o in g.get("other", [])} | set().union(*ev_ids.values())
             if ids - cited:
                 fail(f"case {cid} run {label}: findings {sorted(ids - cited)} are neither GT evidence nor in other")
@@ -179,7 +185,7 @@ def main():
                  f"{sorted(reps['candidate'][cid])}); rerun the missing ones")
     # Every case has the reps run-all planned, so a rep missing on both sides (or from every case) still shows.
     rep_sets = {c["id"]: reps["baseline"][c["id"]] for c in cases}
-    if "reps" in plan and any(v != set(range(1, plan["reps"] + 1)) for v in rep_sets.values()):
+    if any(v != set(range(1, plan["reps"] + 1)) for v in rep_sets.values()):
         fail(f"run-all planned {plan['reps']} runs per side, but the cases have: "
              + ", ".join(f"{k} {sorted(v)}" for k, v in rep_sets.items()) + "; rerun the missing ones")
     if len({frozenset(v) for v in rep_sets.values()}) > 1:

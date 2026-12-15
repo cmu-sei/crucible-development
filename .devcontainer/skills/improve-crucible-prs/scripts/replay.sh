@@ -5,6 +5,7 @@
 #   replay.sh diff <run-dir>                           write and print change.patch (candidate vs baseline)
 #   replay.sh first-body <owner/name> <pr>             print the PR's first title and body, as first posted
 #   replay.sh reviewed <owner/name> <pr>               print, as JSON, the head, tier and reviewers the pre-PR review had
+#   replay.sh tier-history                             print every version of reviewers.json's tiers on main, with its date
 #   replay.sh prepare <run-dir> <case-id> <owner/name> <pr>
 #                                                      leak-free clone at the head the pre-PR reviewers saw
 #   replay.sh run <run-dir> <case-id> <side> <rep> <profile>
@@ -67,21 +68,29 @@ case $cmd in
           ((.userContentEdits.nodes | map(select(.diff != null)) | sort_by(.editedAt) | first | .diff) // .body)' <<<"$resp"
     ;;
 
+  tier-history)
+    [[ $# -eq 0 ]] || die "usage: replay.sh tier-history"
+    rel=${SKILLS_SRC#"$DEV_TOP"/}/crucible-review/reviewers.json
+    { git -C "$DEV_TOP" log --first-parent --format='%H %ct' origin/main -- "$rel" 2>/dev/null | while read -r h t; do
+        git -C "$DEV_TOP" show "$h:$rel" | jq -c --argjson t "$t" '{since: $t, tiers}'; done
+      # Nothing on main yet: this branch's version.
+      jq -c '{since: 0, tiers}' "$SKILLS_SRC/crucible-review/reviewers.json"
+    } | jq -sc 'sort_by(.since) | if length > 1 then map(select(.since > 0)) else . end'
+    ;;
+
   reviewed)
     [[ $# -eq 2 ]] || die "usage: replay.sh reviewed <owner/name> <pr>"
     # From the first body: the Risk & Review header names the commit the reviewers saw ("reviewed by ... at <sha>").
     # The marker is HEAD when the section was written, which can be later (", later commits not reviewed").
-    # The header's tier is the latest score, which a re-score can lower after the reviewers ran, so the tier
-    # comes from the reviewer set: the highest tier whose reviewers all ran (Claude-author lists, then Codex).
+    # The tier comes from the reviewer set (see tier.jq): the header shows the latest score, which can be lower.
     body=$(bash "$0" first-body "$1" "$2")
-    jq -Rs --slurpfile rj "$SKILLS_SRC/crucible-review/reviewers.json" '
-      def tier_of($set): first(("claude", "codex") as $a | ("high", "medium", "low") as $t
-        | select(($rj[0].tiers[$t][$a] // []) as $l | ($l | length) > 0 and ($l - $set | length) == 0) | $t) // null;
+    created=$(ghq pr view "$2" --repo "$1" --json createdAt -q .createdAt) || die "can't read $1#$2"
+    jq -Rs -L "$HERE" --argjson hist "$(bash "$0" tier-history)" --arg created "$created" 'include "tier";
       ([capture("<!-- crucible-pr: head=(?<m>[0-9a-f]{7,40})").m] | first) as $m
       | ([capture("<summary>Risk & [Rr]eview: (?<t>[A-Za-z]+)[^<]*?reviewed by (?<r>[a-z0-9+ -]+?) at (?<h>[0-9a-f]{7,40})(?<rest>[^<]*)</summary>")] | first // {}) as $s
       | (($s.r // "") | split(" + ") | map(select(. != ""))) as $rv
       | (($s.t // "") | ascii_downcase | select(test("^(low|medium|high)$")) // null) as $ht
-      | {head: ($s.h // $m), marker: $m, tier: (tier_of($rv) // $ht), header_tier: $ht, reviewers: $rv,
+      | {head: ($s.h // $m), marker: $m, tier: tier_for($hist; $created; $rv; $ht), header_tier: $ht, reviewers: $rv,
          later_not_reviewed: (($s.rest // "") | test("later commits not (re-)?reviewed"))}' <<<"$body"
     ;;
 
@@ -171,9 +180,12 @@ case $cmd in
     # GitHub resolves to nowhere: today's code there (this repo's later commits, other repos' current main)
     # would show reviewers the fixes. Bedrock and package registries still resolve.
     hosts=$rd/homes/$id/$name.hosts
-    { cat /etc/hosts; for h in github.com api.github.com codeload.github.com uploads.github.com \
-        raw.githubusercontent.com objects.githubusercontent.com gist.githubusercontent.com; do
-        printf '0.0.0.0 %s\n:: %s\n' "$h" "$h"; done; } >"$hosts"
+    blocked="github.com api.github.com codeload.github.com uploads.github.com raw.githubusercontent.com
+             objects.githubusercontent.com gist.githubusercontent.com"
+    # Existing entries for those names are dropped, so the only address left for them is 0.0.0.0.
+    { awk -v b="$blocked" 'BEGIN { n = split(b, a, /[ \n]+/); for (i = 1; i <= n; i++) x[a[i]] = 1 }
+           { for (i = 2; i <= NF; i++) if ($i in x) next; print }' /etc/hosts
+      for h in $blocked; do printf '0.0.0.0 %s\n:: %s\n' "$h" "$h"; done; } >"$hosts"
     ro+=(--ro-bind "$hosts" /etc/hosts)
     # The Docker socket stays outside: a reviewer has no use for the daemon.
     [[ -S /run/docker.sock ]] && ro+=(--ro-bind /dev/null /run/docker.sock)
@@ -186,12 +198,12 @@ case $cmd in
     # Read-only everywhere except its own output dir and fresh $HOME (and an empty /tmp), in its own PID
     # namespace. Hidden: today's app repos (/mnt/data), this workspace, /tmp (earlier replays), and the real
     # $HOME (authoring transcripts, memory, settings). Each reviewer sees only its own run.
-    rc=0
+    rc=0 limit=${REPLAY_TIMEOUT:-60m}
     # The environment is trimmed in a subshell and inherited, so no value shows on a command line.
     ( while IFS='=' read -r k v; do [[ $k =~ $keep && -z ${!k:-} ]] && export "$k=$v"; done <<<"$settings"
       for k in $(compgen -e); do [[ $k =~ $keep ]] || unset "$k" 2>/dev/null || true; done
       export HOME=$home CODEX_HOME=$home/.codex PATH=$home/bin:/usr/local/bin:/usr/bin:/bin
-      exec timeout "${REPLAY_TIMEOUT:-60m}" bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc \
+      exec timeout "$limit" bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc \
         --tmpfs /mnt/data --tmpfs /workspaces --tmpfs /tmp --tmpfs "$REAL_HOME" \
         "${ro[@]}" --bind "$out" "$out" --bind "$home" "$home" "${aws[@]}" --chdir "$clone" \
         bash "$skill/scripts/review.sh" run "$profile" review "$clone" "$range" "$task" "$out" ) >"$out/replay.log" 2>&1 || rc=$?
@@ -207,8 +219,9 @@ case $cmd in
             else empty end' 2>/dev/null \
       | grep -E '^(WebFetch|WebSearch|mcp__[^ ]+|web_search|mcp_tool_call) |(^|[^A-Za-z0-9_-])(curl|wget|gh|nc|ssh|scp)([^A-Za-z0-9_-]|$)|git( +-[^ ]+( +[^ -][^ ]*)?)* +(fetch|clone|pull|ls-remote)|https?://|urllib|requests\.|http\.client|fetch\(' \
       | awk '!seen[$0]++' || true)
-    jq -n --arg side "$side" --argjson rep "$rep" --arg profile "$profile" --argjson rc "$rc" --arg net "$net" \
-      '{side: $side, rep: $rep, profile: $profile, exit_code: $rc, network: ($net | split("\n") | map(select(. != "")))}' >"$out/replay.json"
+    # On stdin: the list has no cap, so it could pass the argument size limit.
+    printf '%s' "$net" | jq -Rs --arg side "$side" --argjson rep "$rep" --arg profile "$profile" --argjson rc "$rc" \
+      '{side: $side, rep: $rep, profile: $profile, exit_code: $rc, network: (split("\n") | map(select(. != "")))}' >"$out/replay.json"
     [[ -z $net ]] || echo "$id $name: fetched from the network (see network in $out/replay.json)" >&2
     [[ $rc -eq 0 ]] || { echo "$id $name: incomplete (exit $rc; see $out/replay.log)" >&2; exit 1; }
     echo "$id $name: complete"

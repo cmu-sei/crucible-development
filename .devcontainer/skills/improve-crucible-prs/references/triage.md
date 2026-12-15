@@ -32,7 +32,9 @@ These aren't misses:
 - problems in code the diff neither touches nor depends on;
 - process issues that aren't a defect in the diff, such as slow reviews or merge conflicts.
 
-A miss that a pre-PR reviewer did raise, but the author declined or deferred, is still a miss. Mark it `raised_pre_pr: true`. The Risk & Review section's findings table and **Declined** list in the first body show this.
+A miss that a pre-PR reviewer did raise, but the author declined or deferred, is still a miss. Mark it `raised_pre_pr: true`.
+
+A miss that a reviewer could only have found by reading another repo (a consumer in a sibling Crucible repo, say) is still a miss. Mark it `other_repo: true`: replays see only the PR's own repo, so it can't be replayed. The Risk & Review section's findings table and **Declined** list in the first body show this.
 
 ## Groups
 
@@ -63,7 +65,7 @@ For each miss, write `$RD/triage/notes/<id>.md`, where `<id>` is `<repo-name>-<p
 Then append one line per miss to `$RD/triage/misses.jsonl`:
 
 ```json
-{"id": "topomojo-161-1", "repo": "cmu-sei/TopoMojo", "number": 161, "tier": "high", "reviewers": ["opus-xhigh", "sol-high"], "group": "callers", "raised_pre_pr": false}
+{"id": "topomojo-161-1", "repo": "cmu-sei/TopoMojo", "number": 161, "tier": "high", "reviewers": ["opus-xhigh", "sol-high"], "group": "callers", "raised_pre_pr": false, "other_repo": false}
 ```
 
 `tier` and `reviewers` are the ones `replay.sh reviewed` printed, not the survey's. Take care that parallel triage agents don't overwrite each other's lines: append with `>>`. Skip a PR that already has lines in `misses.jsonl` (from an earlier, narrower survey).

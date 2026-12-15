@@ -9,7 +9,7 @@
 set -euo pipefail
 
 die() { echo "survey.sh: $*" >&2; exit 2; }
-REVIEWERS=$(cd "$(dirname "$(readlink -f "$0")")/../../crucible-review" && pwd)/reviewers.json
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 days=30 since="" until="" org=cmu-sei out=""
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -67,11 +67,9 @@ while [[ $(date -d "$start" +%s) -lt $(date -d "$stop" +%s) ]]; do
 done
 
 # One record per PR. "Human" means not a bot and not the PR's author (agents post as the author).
-jq -c --slurpfile rj "$REVIEWERS" '
-  # The tier that picked the reviewers: the highest whose reviewers all ran (Claude-author lists, then Codex).
-  # The risk label and the header show the latest score, which a re-score can lower afterwards.
-  def tier_of($set): first(("claude", "codex") as $a | ("high", "medium", "low") as $t
-    | select(($rj[0].tiers[$t][$a] // []) as $l | ($l | length) > 0 and ($l - $set | length) == 0) | $t) // null;
+# The tier that picked the reviewers (tier.jq, the same rule as replay.sh reviewed). This uses the current body;
+# replay.sh reviewed uses the first one, and prepare's answer is the one a case replays at.
+jq -c -L "$HERE" --argjson hist "$(bash "$HERE/replay.sh" tier-history)" 'include "tier";
   def human($a): (.author.__typename // "User") != "Bot" and (.author.login // "" | test("\\[bot\\]$") | not)
                  and (.author.login // "") != $a;
   .author.login as $a | .createdAt as $c
@@ -86,8 +84,9 @@ jq -c --slurpfile rj "$REVIEWERS" '
   | [.timelineItems.nodes[].source | select(.url? // "" | test("/pull/")) | select($done != null and .createdAt > $done) | .url] as $followups
   | {repo: .repository.nameWithOwner, number, url, title, author: $a, created: $c, state,
      merged_at: .mergedAt, closed_at: .closedAt,
-     tier: (tier_of($rv | split(" + ") | map(select(. != "")))
-            // ([.labels.nodes[].name | select(startswith("risk:")) | ltrimstr("risk:")] | first) // null),
+     tier: tier_for($hist; $c; $rv | split(" + ") | map(select(. != ""));
+                    ([.body | capture("<summary>Risk & [Rr]eview: (?<t>[A-Za-z]+)").t | ascii_downcase] | first)
+                    // ([.labels.nodes[].name | select(startswith("risk:")) | ltrimstr("risk:")] | first)),
      reviewers: ($rv | split(" + ") | map(select(. != ""))),
      marker_head: $head,
      human_reviews: ($hr | length),

@@ -9,7 +9,7 @@ writing the change may read: everything except the held-out PRs' notes.
 
 A case is one PR. Held-out PRs are drawn at random from the target group first, then from other
 groups. Misses a pre-PR reviewer raised are left out of the defect cases: the baseline already catches them,
-so they can't show a difference. The clean case is a closely reviewed PR with no triaged miss and no changes requested, or,
+so they can't show a difference. So are misses that needed another repo's code, which a replay can't see. The clean case is a closely reviewed PR with no triaged miss and no changes requested, or,
 failing that, one a person approved with nothing after opening.
 Exits 3 when there aren't enough misses for the held-out set, so the caller can widen the window.
 """
@@ -55,7 +55,7 @@ def main():
     prs = {key(p): p for p in load_jsonl(rd / "survey" / "prs.jsonl")}
     by_pr = {}
     for m in misses:
-        if not m.get("raised_pre_pr"):
+        if not m.get("raised_pre_pr") and not m.get("other_repo"):
             by_pr.setdefault(key(m), []).append(m)
     in_group = sorted(k for k, ms in by_pr.items() if any(m["group"] == a.group for m in ms))
     other = sorted(k for k in by_pr if k not in in_group)
