@@ -257,7 +257,7 @@ flowchart LR
     gate -->|missing| blocked["Blocked"]
 ```
 
-The Claude reviewer runs `/code-review` at the level shown. Reviewers check the change against the task, and look beyond the diff: other code that uses what changed, existing safeguards, environment assumptions, failure modes, and existing deployments. They also check that no existing test was weakened, skipped or deleted to hide a defect, and that new tests can fail. The PR description lists the existing tests the branch changed (the first 50, with a count of the rest).
+The Claude reviewer runs `/code-review` at the level shown. Reviewers check the change against the task, and look beyond the diff for context: whether the change still works with other code that uses what changed, existing safeguards, environment assumptions, failure modes, and existing deployments. Findings stay about what the change does, not problems elsewhere in the app. They also check that no existing test was weakened, skipped or deleted to hide a defect, and that new tests can fail. The PR description lists the existing tests the branch changed (the first 50, with a count of the rest).
 
 Before fixing findings, the agent prints its plan for each one. It asks you first about any fix that would add a new mechanism, change files the branch hadn't touched, or change how the code behaved before the branch.
 
