@@ -71,6 +71,9 @@ case $cmd in
   tier-history)
     [[ $# -eq 0 ]] || die "usage: replay.sh tier-history"
     rel=${SKILLS_SRC#"$DEV_TOP"/}/crucible-review/reviewers.json
+    # A stale origin/main would resolve newer PRs against older tier lists (read-only fetch).
+    timeout 120 git -C "$DEV_TOP" fetch -q origin main 2>/dev/null \
+      || echo "replay.sh: couldn't fetch origin/main; tier lists may be out of date" >&2
     { git -C "$DEV_TOP" log --first-parent --format='%H %ct' origin/main -- "$rel" 2>/dev/null | while read -r h t; do
         git -C "$DEV_TOP" show "$h:$rel" | jq -c --argjson t "$t" '{since: $t, tiers}'; done
       # Nothing on main yet: this branch's version.
@@ -182,9 +185,10 @@ case $cmd in
     hosts=$rd/homes/$id/$name.hosts
     blocked="github.com api.github.com codeload.github.com uploads.github.com raw.githubusercontent.com
              objects.githubusercontent.com gist.githubusercontent.com"
-    # Existing entries for those names are dropped, so the only address left for them is 0.0.0.0.
+    # Existing entries for those names (in any case, comments aside) are dropped, so the only address left
+    # for them is 0.0.0.0.
     { awk -v b="$blocked" 'BEGIN { n = split(b, a, /[ \n]+/); for (i = 1; i <= n; i++) x[a[i]] = 1 }
-           { for (i = 2; i <= NF; i++) if ($i in x) next; print }' /etc/hosts
+           { line = $0; sub(/#.*/, "", line); n = split(line, f); for (i = 2; i <= n; i++) if (tolower(f[i]) in x) next; print }' /etc/hosts
       for h in $blocked; do printf '0.0.0.0 %s\n:: %s\n' "$h" "$h"; done; } >"$hosts"
     ro+=(--ro-bind "$hosts" /etc/hosts)
     # The Docker socket stays outside: a reviewer has no use for the daemon.

@@ -32,9 +32,9 @@ These aren't misses:
 - problems in code the diff neither touches nor depends on;
 - process issues that aren't a defect in the diff, such as slow reviews or merge conflicts.
 
-A miss that a pre-PR reviewer did raise, but the author declined or deferred, is still a miss. Mark it `raised_pre_pr: true`.
+A miss that a pre-PR reviewer did raise, but the author declined or deferred, is still a miss. Mark it `raised_pre_pr: true`. The Risk & Review section's findings table and **Declined** list in the first body show this.
 
-A miss that a reviewer could only have found by reading another repo (a consumer in a sibling Crucible repo, say) is still a miss. Mark it `other_repo: true`: replays see only the PR's own repo, so it can't be replayed. The Risk & Review section's findings table and **Declined** list in the first body show this.
+A miss whose failing path needs another repo's code to show (a consumer in a sibling Crucible repo, say) is still a miss. Mark it `other_repo: true`: replays see only the PR's own repo, so it can't be replayed.
 
 ## Groups
 

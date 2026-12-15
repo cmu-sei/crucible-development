@@ -144,11 +144,12 @@ def main():
             for gt_id, grade in g.get("grades", {}).items():
                 if grade not in ("caught", "partial"):
                     continue
-                lead = re.match(r"\s*([A-Za-z]*\d+)\s*:", str(g.get("evidence", {}).get(gt_id, "")))
-                if not lead or lead.group(1) not in ids:
+                ev = str(g.get("evidence", {}).get(gt_id, ""))
+                lead = ev.split(":", 1)[0].strip() if ":" in ev else None
+                if lead not in ids:
                     fail(f"case {cid} run {label}: {gt_id} is {grade} without evidence that starts with one of the "
                          "run's finding ids (\"F3: ...\")")
-                ev_ids[gt_id] = {lead.group(1)}
+                ev_ids[gt_id] = {lead}
             cited = {o.get("finding") for o in g.get("other", [])} | set().union(*ev_ids.values())
             if ids - cited:
                 fail(f"case {cid} run {label}: findings {sorted(ids - cited)} are neither GT evidence nor in other")

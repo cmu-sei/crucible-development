@@ -13,8 +13,8 @@ If a finding turns on a dependency's code that isn't in the clone, read that pac
 
 For each run (each label):
 
-- **Known defects.** For each `GT` item, grade it `caught`, `partial` or `missed` by its catch criterion. Give the finding id and a short verbatim quote for caught and partial. A finding counts only if it states the mechanism; a vague "consider edge cases" is missed. Grade the finding's content, not its severity.
-- **Other findings.** For every finding that isn't one of the `GT` items, give one verdict:
+- **Known defects.** For each `GT` item, grade it `caught`, `partial` or `missed` by its catch criterion. For caught and partial, the evidence is exactly one finding id, a colon, and a short verbatim quote: `F3: "..."`. A finding counts only if it states the mechanism; a vague "consider edge cases" is missed. Grade the finding's content, not its severity.
+- **Other findings.** For every finding that isn't the evidence for a caught or partial `GT` item, give one verdict, including a finding that attempts a `GT` item too vaguely to count:
   - `real`: a real defect, checked against the code at the head;
   - `not_real`: wrong, or not a defect in this change;
   - `nit`: style or polish.
