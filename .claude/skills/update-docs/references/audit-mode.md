@@ -83,6 +83,10 @@ the code at the tag disagree, the code at the tag wins. If the app shows somethi
 have, find the commit (`git -C <clone> log --oneline <tag>..HEAD -S '<term>'`) and put it on the
 plan's "Unreleased" list. A release-mode run documents it once it ships.
 
+The tour below is for coverage: it's how an audit finds features the guide doesn't mention at
+all, which checking the guide's statements can't. Anything you find still has to be in the code
+at the tag. Put what isn't on the Unreleased list and move on.
+
 **Minimum coverage per app:**
 
 - Login landing page and top bar.
