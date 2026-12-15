@@ -51,14 +51,7 @@ gh pr create --draft --repo <owner/name> --base <base> --head <head> \
   --title "<title>" --body-file <file>
 ```
 
-Add the risk label, creating it if the repo doesn't have it yet:
-
-```bash
-gh label create risk:<tier> --repo <owner/name> --color <0e8a16|fbca04|d93f0b> 2>/dev/null || true
-gh pr edit <number> --repo <owner/name> --add-label risk:<tier>
-```
-
-The colors are green for low, yellow for medium and red for high. Then report the PR URL, the risk tier and its main gaps, and each finding with what was done: fixed (with the commit) or declined (with the reason). Take them from the review record (`record.sh path`), not from memory.
+Add the risk labels with `record.sh label <number>`. It adds `risk:<tier>` from the latest score. A high PR also gets a `risk-reason:` label for each area minimum that applies (`auth`, `data` or `realm`), or `risk-reason:score` when only the ratings made it high. It creates labels the repo doesn't have yet and removes stale `risk:` and `risk-reason:` labels. Then report the PR URL, the risk tier and its main gaps, and each finding with what was done: fixed (with the commit) or declined (with the reason). Take them from the review record (`record.sh path`), not from memory.
 
 **Stacked PRs:** review and open each layer this way, with its parent branch as `--base`. Once every layer has a PR, link them, bottom first, using PR numbers:
 

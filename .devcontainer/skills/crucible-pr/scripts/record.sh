@@ -10,6 +10,7 @@
 #   record.sh check                               exit non-zero, listing problems, unless the record is complete
 #   record.sh summary                             print the PR body's Risk & Review section
 #   record.sh test-changes [<commit>]             list the branch's test files changed since <commit> (default: the merge base)
+#   record.sh label <pr-number>                   put the latest score's risk labels on the PR, replacing stale ones
 #   record.sh path                                print the record's path
 #
 # The record lives in the repo's git dir, so it's never committed and works in linked worktrees.
@@ -165,8 +166,11 @@ case $cmd in
           (if $r.final != null and $r.final.merge_base != $mb then "the base has changed since the record was finalized" else empty end),
           (if any($r.runs[]; .pass == "simplify") then empty else "no simplify pass" end),
           (if $r.tier == null then "no risk score" else empty end),
+          (if ($r.risk.high_minimums // [] | length) > 0 and $r.risk.tier != "high"
+           then "the latest risk score lists at-least-high minimums (\($r.risk.high_minimums | join(", "))) but scores \($r.risk.tier); resume the scorer"
+           else empty end),
           ($required[] as $p | if any($r.runs[]; .pass == "review" and .profile == $p) then empty
-                               else "missing the \($p) review the \($r.tier) tier requires" end),
+                               else "missing the \($p) review the \($r.tier // "high") tier requires" end),
           (if ([$r.runs[] | select(.pass == "risk")] | last | .head) == $h then empty
            else "the latest risk score does not cover HEAD; resume the scorer" end),
           ($required[] as $p | [$r.runs[] | select((.pass == "review" or .pass == "recheck") and .profile == $p)] | last
@@ -250,6 +254,41 @@ case $cmd in
     need; branch_test_changes "${1:-$(git merge-base "$(base_ref)" HEAD)}" || die "couldn't list the test changes"
     ;;
 
+  label)
+    # risk:<tier> for the latest score. A high PR also gets a risk-reason label for each at-least-high
+    # minimum that applies (auth, data, realm), or risk-reason:score when only the ratings made it high.
+    [[ $# -eq 1 ]] || die "usage: record.sh label <pr-number>"
+    need
+    jq -e .risk "$rec" >/dev/null || die "no risk score yet; run the risk pass first"
+    jq -e '.risk.tier != "high" or (.risk | has("high_minimums"))' "$rec" >/dev/null \
+      || die "the latest risk score has no high_minimums; resume the scorer to score it again"
+    repo=$(jq -r .repo "$rec")
+    pr=$(gh pr view "$1" --repo "$repo" --json headRefOid,labels </dev/null) || die "couldn't read PR #$1 in $repo"
+    [[ $(jq -r .headRefOid <<<"$pr") == "$(git rev-parse HEAD)" ]] \
+      || die "PR #$1's head isn't this branch's HEAD; label the PR this record reviewed, after pushing"
+    want=$(jq -r '.risk | "risk:\(.tier)", (if .tier != "high" then empty
+      elif (.high_minimums | length) > 0 then (.high_minimums | unique)[] | "risk-reason:\(.)"
+      else "risk-reason:score" end)' "$rec")
+    while read -r l; do
+      case $l in
+        risk:low) c=0e8a16 d="Merge risk: low" ;;
+        risk:medium) c=fbca04 d="Merge risk: medium" ;;
+        risk:high) c=d93f0b d="Merge risk: high" ;;
+        risk-reason:auth) c=5319e7 d="High risk: authorization, authentication or widened access" ;;
+        risk-reason:data) c=5319e7 d="High risk: EF migration or other irreversible data change" ;;
+        risk-reason:realm) c=5319e7 d="High risk: Keycloak realm change" ;;
+        risk-reason:score) c=5319e7 d="High risk from the category ratings, not an area minimum" ;;
+        *) die "no color for label $l" ;;
+      esac
+      gh label create "$l" --repo "$repo" --color "$c" --description "$d" </dev/null >/dev/null 2>&1 || true
+    done <<<"$want"
+    stale=$(jq -r '.labels[].name' <<<"$pr" | { grep -E '^risk(-reason)?:' || true; } | { grep -vxF "$want" || true; })
+    args=(--add-label "$(paste -sd, <<<"$want")")
+    [[ -z $stale ]] || args+=(--remove-label "$(paste -sd, <<<"$stale")")
+    gh pr edit "$1" --repo "$repo" "${args[@]}" </dev/null >/dev/null
+    echo "$want"
+    ;;
+
   path) echo "$rec" ;;
-  *) die "usage: record.sh init|add-run|dispose|tests|finalize|check|summary|test-changes|path ..." ;;
+  *) die "usage: record.sh init|add-run|dispose|tests|finalize|check|summary|test-changes|label|path ..." ;;
 esac
