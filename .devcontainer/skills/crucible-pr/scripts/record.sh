@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Keep the review record for the current branch. Run from inside the repo (or worktree).
 #
-#   record.sh init <base-branch> <author-cli>     start a fresh record (author-cli: the CLI you're running in)
+#   record.sh init <base> <author-cli> [<owner/name>]  start a fresh record (author-cli: the CLI you're running in;
+#                                                 owner/name: the PR's repo, if it isn't origin's)
 #   record.sh add-run <pass> <run-dir>            add a completed review.sh run (pass: simplify|risk|review|recheck)
 #   record.sh dispose <run-dir> <id> fixed|applied <commit>
 #   record.sh dispose <run-dir> <id> declined "<reason>"
 #   record.sh tests "<command>" pass|fail         record an automated test run at HEAD
 #   record.sh finalize                            pin the record to the current HEAD and merge base
 #   record.sh check                               exit non-zero, listing problems, unless the record is complete
-#   record.sh summary                             print the PR body's Risk & review section
+#   record.sh summary                             print the PR body's Risk & Review section
+#   record.sh test-changes [<commit>]             list the branch's test files changed since <commit> (default: the merge base)
+#   record.sh label <pr-number>                   put the latest score's risk labels on the PR, replacing stale ones
 #   record.sh path                                print the record's path
 #
 # The record lives in the repo's git dir, so it's never committed and works in linked worktrees.
@@ -29,12 +32,38 @@ upd() { local tmp; tmp=$(mktemp); jq "$@" "$rec" >"$tmp" && mv "$tmp" "$rec"; }
 need() { [[ -f $rec ]] || die "no record for $branch; run: record.sh init <base> <author-cli>"; }
 base_ref() { local b; b=$(jq -r .base "$rec"); git rev-parse -q --verify "origin/$b" >/dev/null && echo "origin/$b" || echo "$b"; }
 
+# Test files, by the conventions in the Crucible repos: xUnit projects (Foo.Tests, Foo.Tests.Unit),
+# Angular/Vitest/Playwright specs, Moodle PHPUnit and Behat, test directories, and the fixtures, helpers,
+# setup files, snapshots, skip lists and runner configs that decide what a test checks. In crucible-tests,
+# every file is part of the test suite.
+export TEST_RE='(^|/)(tests?|__tests__|specs?|e2e|__mocks__|__snapshots__|__fixtures__|mocks?|fixtures?|test-utils|testing)/|(^|/)global-teardown\.[cm]?[jt]s$|\.Tests?[./]|Tests?\.cs$|\.(spec|test)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|_test\.(py|go|php)$|(^|/)(fixtures|test-helpers|test-setup|global-setup|ci-skip)\.[cm]?[jt]s$|(^|/)skip-in-ci\.json$|(^|/)(playwright|vitest|karma|jest)\.conf(ig)?\.[cm]?[jt]s$|\.snap$'
+# Test files changed from <commit> to HEAD, as git's name-status lines ("M\tpath", "R100\told\tnew").
+# With "existing", only tests that were already there at <commit>: modified, deleted or renamed.
+test_changes() {
+  local all=; [[ $(jq -r '.repo // "" | ascii_downcase' "$rec") == */crucible-tests ]] && all=1
+  git diff --name-status -M "$1" HEAD | awk -F'\t' -v existing="${2:-}" -v all="$all" '
+    (all || $2 ~ ENVIRON["TEST_RE"] || $3 ~ ENVIRON["TEST_RE"]) && !(existing && $1 ~ /^[AC]/)'
+}
+# Test files changed from <commit> to HEAD that the branch itself changes, now or as of <commit>,
+# so a rebase onto a base that changed other tests doesn't count.
+branch_test_changes() {
+  local mine changes
+  mine=$(mktemp)
+  { git diff --name-only -M "$(git merge-base "$(base_ref)" HEAD)" HEAD &&
+    git diff --name-only -M "$(git merge-base "$(base_ref)" "$1")" "$1"; } >"$mine" &&
+    changes=$(test_changes "$1") || { rm -f "$mine"; return 1; }
+  local rc=0
+  awk -F'\t' 'NR == FNR { mine[$0] = 1; next } ($2 in mine) || ($3 != "" && $3 in mine)' "$mine" - <<<"$changes" || rc=$?
+  rm -f "$mine"
+  return $rc
+}
+
 cmd=${1:-}; shift || true
 case $cmd in
   init)
-    [[ $# -eq 2 ]] || die "usage: record.sh init <base-branch> <author-cli>"
+    [[ $# -eq 2 || $# -eq 3 ]] || die "usage: record.sh init <base> <author-cli> [<owner/name>]"
     jq -e --arg a "$2" '.tiers.low | has($a)' "$REVIEWERS" >/dev/null || die "no tiers for author CLI '$2' in reviewers.json"
-    repo=$(gh repo view --json nameWithOwner -q .nameWithOwner </dev/null)
+    repo=${3:-$(gh repo view --json nameWithOwner -q .nameWithOwner </dev/null)}
     # The branch name, as gh pr create --base takes it (origin/main -> main).
     jq -n --arg repo "$repo" --arg base "${1#origin/}" --arg head "$branch" --arg author "$2" \
       '{version: 1, repo: $repo, base: $base, head_branch: $head, author_cli: $author,
@@ -72,6 +101,15 @@ case $cmd in
     [[ $disp =~ ^(fixed|applied|declined)$ ]] || die "disposition must be fixed, applied or declined"
     [[ -n $val ]] || die "a $disp disposition needs a ${disp/declined/reason}"
     jq -e --arg d "$run" --arg id "$id" 'any(.findings[]; .run_dir == $d and .id == $id)' "$rec" >/dev/null || die "no finding $id from $run"
+    if [[ $disp != declined ]]; then
+      # Store the full SHA, so a ref like HEAD can't later point at a different commit.
+      val=$(git rev-parse -q --verify "$val^{commit}") || die "no commit $4"
+      mb=$(git merge-base "$(base_ref)" HEAD) || die "can't find the merge base of $(base_ref) and HEAD"
+      # On the branch: an ancestor of HEAD, and not of the merge base (exit 1; any other code is an error).
+      git merge-base --is-ancestor "$val" HEAD || die "commit $4 isn't on this branch"
+      rc=0; git merge-base --is-ancestor "$val" "$mb" || rc=$?
+      [[ $rc -eq 1 ]] || die "commit $4 isn't on this branch"
+    fi
     upd --arg d "$run" --arg id "$id" --arg disp "$disp" --arg v "$val" '
       (.findings[] | select(.run_dir == $d and .id == $id)) |= . + {disposition: $disp}
         + (if $disp == "declined" then {reason: $v} else {commit: $v} end)'
@@ -88,7 +126,38 @@ case $cmd in
 
   check)
     need
-    problems=$(jq -r --arg h "$(git rev-parse HEAD)" --arg mb "$(git merge-base "$(base_ref)" HEAD)" --slurpfile rv "$REVIEWERS" '
+    # For each commit a reviewer saw, how many of the branch's test files changed between it and HEAD
+    # (1 if the commit is gone).
+    test_counts=$(jq -r '[.runs[] | select(.pass == "review" or .pass == "recheck") | .head] | unique[]' "$rec" \
+      | while read -r seen; do
+          # A gone commit, or a failure to list the changes, counts as changed.
+          n=1
+          if git cat-file -e "$seen^{commit}" 2>/dev/null && list=$(branch_test_changes "$seen"); then
+            n=$(grep -c . <<<"$list" || true)
+          fi
+          printf '%s %s\n' "$seen" "$n"
+        done | jq -Rn '[inputs | split(" ") | {(.[0]): (.[1] | tonumber)}] | add // {}')
+    # For each commit a reviewer saw, how many commits since then are anything but a recorded minor or nit
+    # fix (a blocker or major fix, a revert, new work). A commit that also fixes a blocker or major finding
+    # isn't a minor fix. If HEAD no longer contains the commit (gone, rewound or rebased), it counts as changed.
+    fix_commits() { # full SHAs of the fix commits for findings matching the jq condition $1
+      jq -r ".findings[] | select((.disposition == \"fixed\" or .disposition == \"applied\") and ($1)) | .commit // empty" "$rec" \
+        | while read -r c; do [[ $c =~ ^[0-9a-f]{7,40}$ ]] && git rev-parse -q --verify "$c^{commit}" || true; done | sort -u
+    }
+    # Only an explicit minor or nit severity earns the exemption, and only for a commit that fixes nothing else.
+    other_fixes=$(fix_commits '.severity != "minor" and .severity != "nit"')
+    minor_fixes=$(fix_commits '.severity == "minor" or .severity == "nit"' | grep -vxF -e "${other_fixes:-none}" || true)
+    unchecked_counts=$(jq -r '[.runs[] | select(.pass == "review" or .pass == "recheck") | .head] | unique[]' "$rec" \
+      | while read -r seen; do
+          # A failure to list the commits counts as changed too.
+          n=1
+          if git merge-base --is-ancestor "$seen" HEAD 2>/dev/null && list=$(git rev-list "$seen..HEAD"); then
+            n=$(printf '%s' "$list" | grep -cvxF -e "${minor_fixes:-none}" || true)
+          fi
+          printf '%s %s\n' "$seen" "$n"
+        done | jq -Rn '[inputs | split(" ") | {(.[0]): (.[1] | tonumber)}] | add // {}')
+    problems=$(jq -r --arg h "$(git rev-parse HEAD)" --arg mb "$(git merge-base "$(base_ref)" HEAD)" --slurpfile rv "$REVIEWERS" \
+      --argjson tests_since "$test_counts" --argjson unchecked_since "$unchecked_counts" '
       . as $r
       | ($rv[0].tiers[$r.tier // "high"][$r.author_cli] // []) as $required
       # Only the latest score counts; gaps from earlier scores are superseded.
@@ -98,14 +167,22 @@ case $cmd in
           (if $r.final != null and $r.final.merge_base != $mb then "the base has changed since the record was finalized" else empty end),
           (if any($r.runs[]; .pass == "simplify") then empty else "no simplify pass" end),
           (if $r.tier == null then "no risk score" else empty end),
+          (if ($r.risk.high_minimums // [] | length) > 0 and $r.risk.tier != "high"
+           then "the latest risk score lists at-least-high minimums (\($r.risk.high_minimums | join(", "))) but scores \($r.risk.tier); resume the scorer"
+           else empty end),
           ($required[] as $p | if any($r.runs[]; .pass == "review" and .profile == $p) then empty
-                               else "missing the \($p) review the \($r.tier) tier requires" end),
+                               else "missing the \($p) review the \($r.tier // "high") tier requires" end),
           (if ([$r.runs[] | select(.pass == "risk")] | last | .head) == $h then empty
            else "the latest risk score does not cover HEAD; resume the scorer" end),
-          (if $r.tier == "low" then empty else
-            ($required[] as $p | [$r.runs[] | select((.pass == "review" or .pass == "recheck") and .profile == $p)] | last
-             | if . == null or .head == $h then empty
-               else "the \($p) reviewer has not seen HEAD; resume it to re-check the fixes" end) end),
+          ($required[] as $p | [$r.runs[] | select((.pass == "review" or .pass == "recheck") and .profile == $p)] | last
+           | if . == null or .head == $h then empty
+             # Medium and High re-check every commit since the review except fixes for minor and nit findings,
+             # unless they change tests: that is where a fix can hide a defect, so test changes need one at any tier.
+             elif $r.tier != "low" and ($unchecked_since[.head] // 1) > 0 then
+               "commits other than minor or nit fixes landed after the \($p) review; resume it to re-check them"
+             elif ($tests_since[.head] // 1) > 0 then
+               "test files changed after the \($p) review; resume it to re-check them (record.sh test-changes \(.head[0:7]))"
+             else empty end),
           ($r.findings[] | select(.disposition == null and (.pass != "risk" or .run_dir == $latest_risk)) | "finding \(.id) from \(.pass) (\(.run_dir | split("/") | last)) has no disposition"),
           (if any($r.tests[]; .commit == $h) then empty else "no automated test run recorded at HEAD" end)
         ] | .[]' "$rec")
@@ -114,13 +191,22 @@ case $cmd in
     ;;
 
   summary)
-    # The Risk & review section for the PR body. Its collapsed header carries the tier and review status.
+    # The Risk & Review section for the PR body. Its collapsed header carries the tier and review status.
     need
-    jq -r --arg h "$(git rev-parse HEAD)" '
+    jq -e .risk "$rec" >/dev/null || die "no risk score yet; run the risk pass first"
+    # Existing tests the branch changed, listed so a human can check that none was weakened to pass.
+    mb=$(git merge-base "$(base_ref)" HEAD)
+    changed_tests=$(test_changes "$mb" existing | while IFS=$'\t' read -r st old new; do
+        read -r added removed _ < <(git diff --numstat -M "$mb" HEAD -- ":(top)$old" ${new:+":(top)$new"} | head -1)
+        jq -n --arg s "${st:0:1}" --arg p "$old" --arg n "$new" --arg a "${added:-0}" --arg d "${removed:-0}" \
+          '{status: $s, path: $p, new: $n, added: $a, removed: $d}'
+      done | jq -s .)
+    jq -r --arg h "$(git rev-parse HEAD)" --slurpfile changed_tests <(printf '%s' "$changed_tests") '
+      ($changed_tests[0]) as $changed_tests |
       def mark: {"low": "✅", "medium": "👀", "high": "⚠️", "n/a": ""}[.] // "";
       def cap: (.[0:1] | ascii_upcase) + .[1:];
       def name: {"alignment": "Alignment", "impact": "Impact", "verification": "Verification",
-                 "rollback_cost": "Rollback cost", "error_detection": "Error detection"}[.];
+                 "rollback_cost": "Rollback Cost", "error_detection": "Error Detection"}[.];
       def count($n; $word): "\($n) \($word)\(if $n == 1 then "" else "s" end)";
       . as $r
       | ([$r.runs[] | select(.pass == "risk")] | last | .run_dir) as $latest_risk
@@ -133,14 +219,14 @@ case $cmd in
       | ([$r.runs[] | select(.pass == "review") | .profile] | unique | join(" + ")) as $who
       | ([$r.runs[] | select(.pass == "review" or .pass == "recheck")] | last | .head // "") as $seen
       | "<details>",
-        "<summary>Risk & review: \($tier | cap) \($tier | mark) · reviewed by \($who) at \($seen[0:7])"
+        "<summary>Risk & Review: \($tier | cap) \($tier | mark) · reviewed by \($who) at \($seen[0:7])"
           + (if $seen != $h then ", later commits not reviewed" else "" end) + " · "
           + (if ($rf | length) == 0 then "no findings"
              else count($fixed; "finding") + " fixed, \($declined) declined" end)
           + "</summary>",
         ($r.risk.categories | to_entries[]
           | "", "**\(.key | name):** \(.value.rating) \(.value.rating | mark)", (.value.gaps[] | "- \(.)")),
-        (if ($r.risk.minimums_applied | length) > 0 then "", "Minimum tier: \($r.risk.minimums_applied | join("; "))" else empty end),
+        (if ($r.risk.minimums_applied | length) > 0 then "", "Minimum Tier: \($r.risk.minimums_applied | join("; "))" else empty end),
         "",
         "| Pass | Reviewer | Findings | Outcome |",
         "| --- | --- | --- | --- |",
@@ -149,6 +235,13 @@ case $cmd in
           | "| \($run.pass | cap) | \($run.profile) | \($f | length) | "
             + (if ($f | length) == 0 then "none" else
                 ([$f | group_by(.disposition)[] | "\(length) \(.[0].disposition)"] | join(", ")) end) + " |"),
+        (if ($changed_tests | length) > 0 then
+          "", "**Existing Tests Changed:**",
+          ($changed_tests[:50][] | "- `\(.path)`: "
+            + (if .status == "D" then "deleted" elif .status == "R" then "renamed to `\(.new)`" else "modified" end)
+            + (if .added == "-" then " (binary)" else " (+\(.added)/-\(.removed))" end)),
+          (if ($changed_tests | length) > 50 then "- and \(($changed_tests | length) - 50) more" else empty end)
+         else empty end),
         (if ($declined_all | length) > 0 then
           "", "**Declined:**", ($declined_all[] | "- *\(.summary)*: \(.reason)")
          else empty end),
@@ -157,6 +250,46 @@ case $cmd in
         "<!-- crucible-pr: head=\($h) -->"' "$rec"
     ;;
 
+  test-changes)
+    # The branch's test files changed since <commit> (default: the merge base), for pointing a re-check at them.
+    need; branch_test_changes "${1:-$(git merge-base "$(base_ref)" HEAD)}" || die "couldn't list the test changes"
+    ;;
+
+  label)
+    # risk:<tier> for the latest score. A high PR also gets a risk-reason label for each at-least-high
+    # minimum that applies (auth, data, realm), or risk-reason:score when only the ratings made it high.
+    [[ $# -eq 1 ]] || die "usage: record.sh label <pr-number>"
+    need
+    jq -e .risk "$rec" >/dev/null || die "no risk score yet; run the risk pass first"
+    jq -e '.risk.tier != "high" or (.risk | has("high_minimums"))' "$rec" >/dev/null \
+      || die "the latest risk score has no high_minimums; resume the scorer to score it again"
+    repo=$(jq -r .repo "$rec")
+    pr=$(gh pr view "$1" --repo "$repo" --json headRefOid,labels </dev/null) || die "couldn't read PR #$1 in $repo"
+    [[ $(jq -r .headRefOid <<<"$pr") == "$(git rev-parse HEAD)" ]] \
+      || die "PR #$1's head isn't this branch's HEAD; label the PR this record reviewed, after pushing"
+    want=$(jq -r '.risk | "risk:\(.tier)", (if .tier != "high" then empty
+      elif (.high_minimums | length) > 0 then (.high_minimums | unique)[] | "risk-reason:\(.)"
+      else "risk-reason:score" end)' "$rec")
+    while read -r l; do
+      case $l in
+        risk:low) c=0e8a16 d="Merge risk: low" ;;
+        risk:medium) c=fbca04 d="Merge risk: medium" ;;
+        risk:high) c=d93f0b d="Merge risk: high" ;;
+        risk-reason:auth) c=5319e7 d="High risk: authorization, authentication or widened access" ;;
+        risk-reason:data) c=5319e7 d="High risk: EF migration or other irreversible data change" ;;
+        risk-reason:realm) c=5319e7 d="High risk: Keycloak realm change" ;;
+        risk-reason:score) c=5319e7 d="High risk from the category ratings, not an area minimum" ;;
+        *) die "no color for label $l" ;;
+      esac
+      gh label create "$l" --repo "$repo" --color "$c" --description "$d" </dev/null >/dev/null 2>&1 || true
+    done <<<"$want"
+    stale=$(jq -r '.labels[].name' <<<"$pr" | { grep -E '^risk(-reason)?:' || true; } | { grep -vxF "$want" || true; })
+    args=(--add-label "$(paste -sd, <<<"$want")")
+    [[ -z $stale ]] || args+=(--remove-label "$(paste -sd, <<<"$stale")")
+    gh pr edit "$1" --repo "$repo" "${args[@]}" </dev/null >/dev/null
+    echo "$want"
+    ;;
+
   path) echo "$rec" ;;
-  *) die "usage: record.sh init|add-run|dispose|tests|finalize|check|summary|path ..." ;;
+  *) die "usage: record.sh init|add-run|dispose|tests|finalize|check|summary|test-changes|label|path ..." ;;
 esac
