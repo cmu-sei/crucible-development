@@ -24,7 +24,7 @@ die() { echo "replay.sh: $*" >&2; exit 2; }
 HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 SKILLS_SRC=$(cd "$HERE/../.." && pwd)   # .devcontainer/skills
 DEV_TOP=$(git -C "$SKILLS_SRC" rev-parse --show-toplevel)
-SPECS=$DEV_TOP/design-specs   # where the review lenses look for design specs
+SPECS=/workspaces/crucible-development/design-specs   # the path the review lenses name
 abs() { (cd "$1" && pwd); }
 ghq() { timeout 120 gh "$@"; }   # a hung GitHub call fails instead of blocking the run
 
@@ -71,13 +71,18 @@ case $cmd in
     [[ $# -eq 2 ]] || die "usage: replay.sh reviewed <owner/name> <pr>"
     # From the first body: the Risk & Review header names the commit the reviewers saw ("reviewed by ... at <sha>").
     # The marker is HEAD when the section was written, which can be later (", later commits not reviewed").
+    # The header's tier is the latest score, which a re-score can lower after the reviewers ran, so the tier
+    # comes from the reviewer set: the highest tier whose reviewers all ran (Claude-author lists, then Codex).
     body=$(bash "$0" first-body "$1" "$2")
-    jq -Rs '
+    jq -Rs --slurpfile rj "$SKILLS_SRC/crucible-review/reviewers.json" '
+      def tier_of($set): first(("claude", "codex") as $a | ("high", "medium", "low") as $t
+        | select(($rj[0].tiers[$t][$a] // []) as $l | ($l | length) > 0 and ($l - $set | length) == 0) | $t) // null;
       ([capture("<!-- crucible-pr: head=(?<m>[0-9a-f]{7,40})").m] | first) as $m
       | ([capture("<summary>Risk & [Rr]eview: (?<t>[A-Za-z]+)[^<]*?reviewed by (?<r>[a-z0-9+ -]+?) at (?<h>[0-9a-f]{7,40})(?<rest>[^<]*)</summary>")] | first // {}) as $s
-      | {head: ($s.h // $m), marker: $m, tier: (($s.t // "") | ascii_downcase | select(test("^(low|medium|high)$")) // null),
-         reviewers: (($s.r // "") | split(" + ") | map(select(. != ""))),
-         later_not_reviewed: (($s.rest // "") | test("later commits not reviewed"))}' <<<"$body"
+      | (($s.r // "") | split(" + ") | map(select(. != ""))) as $rv
+      | (($s.t // "") | ascii_downcase | select(test("^(low|medium|high)$")) // null) as $ht
+      | {head: ($s.h // $m), marker: $m, tier: (tier_of($rv) // $ht), header_tier: $ht, reviewers: $rv,
+         later_not_reviewed: (($s.rest // "") | test("later commits not (re-)?reviewed"))}' <<<"$body"
     ;;
 
   prepare)
@@ -94,13 +99,15 @@ case $cmd in
       || die "can't resolve the reviewed head $short in $repo"
     info=$(ghq api graphql -f query='query($o: String!, $n: String!, $pr: Int!) { repository(owner: $o, name: $n) {
         pullRequest(number: $pr) { baseRefName createdAt
-          timelineItems(first: 20, itemTypes: [BASE_REF_CHANGED_EVENT]) { nodes { __typename } } } } }' \
+          timelineItems(first: 20, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT, BASE_REF_FORCE_PUSHED_EVENT]) {
+            nodes { __typename } } } } }' \
       -f o="${repo%%/*}" -f n="${repo#*/}" -F pr="$pr" | jq -c .data.repository.pullRequest) || die "can't read $repo#$pr"
     base=$(jq -r .baseRefName <<<"$info") created=$(jq -r .createdAt <<<"$info")
-    # A stacked PR retargeted after its parent merged no longer has the base it was reviewed against.
+    # A stacked PR retargeted after its parent merged (by hand or by GitHub), or a base that was force-pushed,
+    # no longer has the base it was reviewed against.
     # (Count nodes: totalCount ignores the itemTypes filter.)
     [[ $(jq '.timelineItems.nodes | length' <<<"$info") -eq 0 ]] \
-      || die "$repo#$pr's base was changed after it opened, so the reviewed range can't be rebuilt: exclude it"
+      || die "$repo#$pr's base was changed or force-pushed after it opened, so the reviewed range can't be rebuilt: exclude it"
     mkdir -p "$rd/cases/$id" "$rd/sandbox/$id"
     # The fork point, against the base as it was when the PR opened (today's base may already contain the head).
     git init -q --bare "$tmp"
@@ -159,27 +166,28 @@ case $cmd in
     else ro+=(--ro-bind "$bin" "$bin"); fi
     [[ -d $rd/sandbox/$id/design-specs ]] && ro+=(--ro-bind "$rd/sandbox/$id/design-specs" "$SPECS")
     # AWS credentials for Bedrock, mounted inside the fresh home (after it, so the home mount doesn't cover them).
+    REAL_HOME=$HOME
     aws=(); [[ -d $HOME/.aws ]] && aws=(--ro-bind "$HOME/.aws" "$home/.aws")
     # The Docker socket stays outside: a reviewer has no use for the daemon.
     [[ -S /run/docker.sock ]] && ro+=(--ro-bind /dev/null /run/docker.sock)
-    # Only what the CLIs need from the environment: no GitHub, Jira or other tokens. Bedrock settings missing
+    # Only what the CLIs need from the environment: model and Bedrock settings, AWS, CA bundles and locale. No
+    # GitHub, Jira or other tokens, and none of the parent Claude Code session's own variables. Settings missing
     # from the environment (a run started outside Claude Code) come from the Claude settings files.
-    keep='^(AWS_[A-Z_]+|CLAUDE_CODE_[A-Z_]+|ANTHROPIC_[A-Z_]+|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|TERM|LANG|LC_[A-Z]+|TZ)$'
-    env=(--clearenv --setenv HOME "$home" --setenv CODEX_HOME "$home/.codex" --setenv PATH "$home/bin:/usr/local/bin:/usr/bin:/bin")
-    declare -A seen=()
-    while IFS='=' read -r k v; do
-      [[ $k =~ $keep && -z ${seen[$k]:-} ]] || continue
-      seen[$k]=1; env+=(--setenv "$k" "$v")
-    done < <(env; for f in "$DEV_TOP/.claude/settings.json" "$HOME/.claude/settings.json"; do
-               [[ -f $f ]] && jq -r '.env // {} | to_entries[] | "\(.key)=\(.value)"' "$f" 2>/dev/null; done; true)
+    keep='^(AWS_[A-Z_]+|CLAUDE_CODE_(USE_BEDROCK|USE_VERTEX|SKIP_BEDROCK_AUTH|MAX_OUTPUT_TOKENS|DISABLE_[A-Z_]+)|ANTHROPIC_[A-Z_]+|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|TERM|LANG|LC_[A-Z]+|TZ)$'
+    settings=$(for f in "$DEV_TOP/.claude/settings.json" "$HOME/.claude/settings.json"; do
+                 [[ -f $f ]] && jq -r '.env // {} | to_entries[] | "\(.key)=\(.value)"' "$f" 2>/dev/null; done; true)
     # Read-only everywhere except its own output dir and fresh $HOME (and an empty /tmp), in its own PID
     # namespace. Hidden: today's app repos (/mnt/data), this workspace, /tmp (earlier replays), and the real
     # $HOME (authoring transcripts, memory, settings). Each reviewer sees only its own run.
     rc=0
-    timeout "${REPLAY_TIMEOUT:-60m}" bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc \
-      --tmpfs /mnt/data --tmpfs /workspaces --tmpfs /tmp --tmpfs "$HOME" \
-      "${ro[@]}" --bind "$out" "$out" --bind "$home" "$home" "${aws[@]}" "${env[@]}" --chdir "$clone" \
-      bash "$skill/scripts/review.sh" run "$profile" review "$clone" "$range" "$task" "$out" >"$out/replay.log" 2>&1 || rc=$?
+    # The environment is trimmed in a subshell and inherited, so no value shows on a command line.
+    ( while IFS='=' read -r k v; do [[ $k =~ $keep && -z ${!k:-} ]] && export "$k=$v"; done <<<"$settings"
+      for k in $(compgen -e); do [[ $k =~ $keep ]] || unset "$k" 2>/dev/null || true; done
+      export HOME=$home CODEX_HOME=$home/.codex PATH=$home/bin:/usr/local/bin:/usr/bin:/bin
+      exec timeout "${REPLAY_TIMEOUT:-60m}" bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc \
+        --tmpfs /mnt/data --tmpfs /workspaces --tmpfs /tmp --tmpfs "$REAL_HOME" \
+        "${ro[@]}" --bind "$out" "$out" --bind "$home" "$home" "${aws[@]}" --chdir "$clone" \
+        bash "$skill/scripts/review.sh" run "$profile" review "$clone" "$range" "$task" "$out" ) >"$out/replay.log" 2>&1 || rc=$?
     # The sandbox can't cut the network (the CLIs need it), so flag every web tool call and every command that
     # looks like it reached outside: it could have seen later commits or the PR itself. Non-JSON lines are skipped.
     net=$(cat "$out"/events*.jsonl "$out"/code-review.jsonl 2>/dev/null \
@@ -190,8 +198,8 @@ case $cmd in
               | if .type == "command_execution" then .command // empty
                 elif (.type | test("web_search|mcp_tool_call")) then "\(.type) \(. | tostring)" else empty end
             else empty end' 2>/dev/null \
-      | grep -E '^(WebFetch|WebSearch|mcp|web_search|mcp_tool_call) |(^|[^A-Za-z0-9_-])(curl|wget|gh|nc|ssh|scp)([^A-Za-z0-9_-]|$)|git( +-[^ ]+( +[^ -][^ ]*)?)* +(fetch|clone|pull|ls-remote)|https?://|urllib|requests\.|http\.client|fetch\(' \
-      | awk '!seen[$0]++' | head -5 || true)
+      | grep -E '^(WebFetch|WebSearch|mcp__[^ ]+|web_search|mcp_tool_call) |(^|[^A-Za-z0-9_-])(curl|wget|gh|nc|ssh|scp)([^A-Za-z0-9_-]|$)|git( +-[^ ]+( +[^ -][^ ]*)?)* +(fetch|clone|pull|ls-remote)|https?://|urllib|requests\.|http\.client|fetch\(' \
+      | awk '!seen[$0]++' || true)
     jq -n --arg side "$side" --argjson rep "$rep" --arg profile "$profile" --argjson rc "$rc" --arg net "$net" \
       '{side: $side, rep: $rep, profile: $profile, exit_code: $rc, network: ($net | split("\n") | map(select(. != "")))}' >"$out/replay.json"
     [[ -z $net ]] || echo "$id $name: fetched from the network (see network in $out/replay.json)" >&2
@@ -204,6 +212,10 @@ case $cmd in
     rd=$(abs "$1") reps=${2:-2} jobs=${3:-4}
     plan=$(mktemp); trap 'rm -f "$plan"' EXIT
     excluded=$(jq -r '.cases[] | select(.excluded) | .id' "$rd/cases.json" 2>/dev/null || true)
+    # tally checks every case has exactly these reps.
+    if [[ -f $rd/cases.json ]]; then
+      jq --argjson r "$reps" '.reps = ([.reps // 0, $r] | max)' "$rd/cases.json" >"$plan" && cp "$plan" "$rd/cases.json" && : >"$plan"
+    fi
     for c in "$rd"/cases/*/case.json; do
       id=$(jq -r .id "$c") tier=$(jq -r .tier "$c")
       grep -qxF "$id" <<<"$excluded" && continue

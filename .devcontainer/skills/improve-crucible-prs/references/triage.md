@@ -6,7 +6,7 @@ You're given a run directory (`$RD`) and some PRs from `$RD/survey/prs.jsonl`. F
 
 Run `bash <skill>/scripts/replay.sh reviewed <owner/name> <pr>`, where `<skill>` is the improve-crucible-prs skill directory. From the PR body as first posted, it prints:
 - `head`: the commit the pre-PR reviewers saw, from the Risk & Review header's "reviewed by ... at <sha>", or the `crucible-pr: head=` marker when the header has none;
-- `tier` and `reviewers`: what that review ran;
+- `reviewers`: the profiles that review ran, and `tier`: the tier that picks those reviewers (the header's own tier, `header_tier`, is the latest score and can be lower);
 - `later_not_reviewed`: true when commits after `head` went into the PR unreviewed.
 
 Later edits can change the header, the marker and the risk label, so don't take any of these from the current PR. Read the code at `head`: `gh api repos/<owner/name>/contents/<path>?ref=<sha>`, or a scratch clone outside `$RD/sandbox`. A defect that only an unreviewed later commit added isn't a miss.
@@ -63,9 +63,9 @@ For each miss, write `$RD/triage/notes/<id>.md`, where `<id>` is `<repo-name>-<p
 Then append one line per miss to `$RD/triage/misses.jsonl`:
 
 ```json
-{"id": "topomojo-161-1", "repo": "cmu-sei/TopoMojo", "number": 161, "tier": "high", "group": "callers", "raised_pre_pr": false}
+{"id": "topomojo-161-1", "repo": "cmu-sei/TopoMojo", "number": 161, "tier": "high", "reviewers": ["opus-xhigh", "sol-high"], "group": "callers", "raised_pre_pr": false}
 ```
 
-`tier` is the one `replay.sh reviewed` printed, not the survey's label. Take care that parallel triage agents don't overwrite each other's lines: append with `>>`. Skip a PR that already has lines in `misses.jsonl` (from an earlier, narrower survey).
+`tier` and `reviewers` are the ones `replay.sh reviewed` printed, not the survey's. Take care that parallel triage agents don't overwrite each other's lines: append with `>>`. Skip a PR that already has lines in `misses.jsonl` (from an earlier, narrower survey).
 
 Reply with one line per miss (`<id> <group>`), plus the PRs you checked that had no miss. Put nothing else in the reply: the notes stay in their files.

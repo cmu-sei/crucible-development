@@ -9,6 +9,7 @@
 set -euo pipefail
 
 die() { echo "survey.sh: $*" >&2; exit 2; }
+REVIEWERS=$(cd "$(dirname "$(readlink -f "$0")")/../../crucible-review" && pwd)/reviewers.json
 days=30 since="" until="" org=cmu-sei out=""
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -23,7 +24,8 @@ done
 [[ -n $out ]] || die "usage: survey.sh [--days N | --since YYYY-MM-DD] [--until YYYY-MM-DD] [--org ORG] <out-dir>"
 [[ $days =~ ^[0-9]+$ ]] || die "--days takes a number"
 until=${until:-$(date -u +%F)}
-since=${since:-$(date -u -d "$until - $days days" +%F)}
+[[ $days =~ ^[1-9][0-9]*$ ]] || die "--days must be a positive number"
+since=${since:-$(date -u -d "$until - $((days - 1)) days" +%F)}
 date -d "$since" >/dev/null 2>&1 && date -d "$until" >/dev/null 2>&1 || die "dates must be YYYY-MM-DD"
 mkdir -p "$out"
 raw=$(mktemp); trap 'rm -f "$raw"' EXIT
@@ -65,7 +67,11 @@ while [[ $(date -d "$start" +%s) -lt $(date -d "$stop" +%s) ]]; do
 done
 
 # One record per PR. "Human" means not a bot and not the PR's author (agents post as the author).
-jq -c '
+jq -c --slurpfile rj "$REVIEWERS" '
+  # The tier that picked the reviewers: the highest whose reviewers all ran (Claude-author lists, then Codex).
+  # The risk label and the header show the latest score, which a re-score can lower afterwards.
+  def tier_of($set): first(("claude", "codex") as $a | ("high", "medium", "low") as $t
+    | select(($rj[0].tiers[$t][$a] // []) as $l | ($l | length) > 0 and ($l - $set | length) == 0) | $t) // null;
   def human($a): (.author.__typename // "User") != "Bot" and (.author.login // "" | test("\\[bot\\]$") | not)
                  and (.author.login // "") != $a;
   .author.login as $a | .createdAt as $c
@@ -80,7 +86,8 @@ jq -c '
   | [.timelineItems.nodes[].source | select(.url? // "" | test("/pull/")) | select($done != null and .createdAt > $done) | .url] as $followups
   | {repo: .repository.nameWithOwner, number, url, title, author: $a, created: $c, state,
      merged_at: .mergedAt, closed_at: .closedAt,
-     tier: ([.labels.nodes[].name | select(startswith("risk:")) | ltrimstr("risk:")] | first // null),
+     tier: (tier_of($rv | split(" + ") | map(select(. != "")))
+            // ([.labels.nodes[].name | select(startswith("risk:")) | ltrimstr("risk:")] | first) // null),
      reviewers: ($rv | split(" + ") | map(select(. != ""))),
      marker_head: $head,
      human_reviews: ($hr | length),

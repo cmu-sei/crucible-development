@@ -84,7 +84,8 @@ def main():
         fail("usage: tally.py <run-dir>")
     rd = Path(sys.argv[1])
     # A case whose runs failed twice is marked "excluded" (with a reason) and left out of both sides.
-    all_cases = load(rd / "cases.json")["cases"]
+    plan = load(rd / "cases.json")
+    all_cases = plan["cases"]
     cases = [c for c in all_cases if not c.get("excluded")]
     if not cases:
         fail("no cases left to tally")
@@ -95,8 +96,10 @@ def main():
             c["tier"] = load(cj)["tier"]
         # The known defects: every GT id the ground truth names.
         gt = rd / "cases" / c["id"] / "ground-truth.md"
-        c["gts"] = set(re.findall(r"\bGT\d+\b", gt.read_text())) if gt.exists() else None
-    if not any(c["role"] == "held-out" and c["gts"] != set() for c in cases):
+        if not gt.exists():
+            fail(f"case {c['id']}: no cases/{c['id']}/ground-truth.md")
+        c["gts"] = set(re.findall(r"\bGT\d+\b", gt.read_text()))
+    if not any(c["role"] == "held-out" and c["gts"] for c in cases):
         fail("no held-out case with known defects left; the verdict would only show that the change fits the "
              "cases it was written from")
     # Each side's reviewers for a tier: every rep must have a run for each of them.
@@ -126,24 +129,30 @@ def main():
             side, rep, prof = m["side"], m["rep"], m["profile"]
             # Every run grades exactly the known defects and gives every other finding a verdict.
             graded = set(g.get("grades", {}))
-            if c["gts"] is not None and graded != c["gts"]:
+            if graded != c["gts"]:
                 fail(f"case {cid} run {label}: grades {sorted(graded)}, but the ground truth lists {sorted(c['gts'])}")
             for o in g.get("other", []):
                 if o.get("verdict") not in VERDICTS:
                     fail(f"case {cid} run {label}: verdict '{o.get('verdict')}' for {o.get('finding')} isn't real, not_real or nit")
-            blinded = rd / "grading" / cid / f"{label}.json"
-            if blinded.exists():
-                ids = {str(f.get("id")) for f in load(blinded).get("findings", []) if f.get("id") is not None}
-                cited = {o.get("finding") for o in g.get("other", [])}
-                cited |= set(re.findall(r"\b[A-Za-z]*\d+\b", " ".join(str(v) for v in g.get("evidence", {}).values())))
-                if ids - cited:
-                    fail(f"case {cid} run {label}: findings {sorted(ids - cited)} are neither GT evidence nor in other")
+            ids = {str(f.get("id")) for f in load(rd / "grading" / cid / f"{label}.json").get("findings", [])
+                   if f.get("id") is not None}
+            ev_ids = {}
+            for gt_id, v in g.get("evidence", {}).items():
+                ev_ids[gt_id] = set(re.findall(r"\b[A-Za-z]*\d+\b", str(v))) & ids
+            # A catch has to point at a finding the run actually made.
+            for gt_id, grade in g.get("grades", {}).items():
+                if grade in ("caught", "partial") and not ev_ids.get(gt_id):
+                    fail(f"case {cid} run {label}: {gt_id} is {grade} without evidence naming one of the run's findings")
+            cited = {o.get("finding") for o in g.get("other", [])} | set().union(*ev_ids.values())
+            if ids - cited:
+                fail(f"case {cid} run {label}: findings {sorted(ids - cited)} are neither GT evidence nor in other")
             if m.get("network"):
                 if not c.get("network_checked"):
-                    fail(f"case {cid}: run {side}-r{rep}-{prof} fetched from the network ({m['network'][0][:100]}). "
-                         "Check what it fetched: rerun or exclude the case if it could see the PR or later commits, "
-                         "or add \"network_checked\": \"<what it fetched>\" to the case in cases.json")
-                network.append(f"{cid} {side}-r{rep}-{prof}: {c['network_checked']}")
+                    fail(f"case {cid}: run {side}-r{rep}-{prof} made {len(m['network'])} flagged network call(s), listed under "
+                         f"network in runs/{cid}/{side}-r{rep}-{prof}/replay.json. Check every one: rerun or exclude the "
+                         "case if any could see the PR or later commits, or add \"network_checked\": \"<what they fetched>\" "
+                         "to the case in cases.json")
+                network.append(f"{cid} {side}-r{rep}-{prof} ({len(m['network'])} calls): {c['network_checked']}")
             reps[side][cid].add(rep)
             profiles[(side, rep)].add(prof)
             for gt, grade in g.get("grades", {}).items():
@@ -168,8 +177,11 @@ def main():
         if reps["baseline"][cid] != reps["candidate"][cid]:
             fail(f"case {cid}: the sides have different runs ({sorted(reps['baseline'][cid])} vs "
                  f"{sorted(reps['candidate'][cid])}); rerun the missing ones")
-    # Every case has the same reps, so a rep missing on both sides of one case still shows.
+    # Every case has the reps run-all planned, so a rep missing on both sides (or from every case) still shows.
     rep_sets = {c["id"]: reps["baseline"][c["id"]] for c in cases}
+    if "reps" in plan and any(v != set(range(1, plan["reps"] + 1)) for v in rep_sets.values()):
+        fail(f"run-all planned {plan['reps']} runs per side, but the cases have: "
+             + ", ".join(f"{k} {sorted(v)}" for k, v in rep_sets.items()) + "; rerun the missing ones")
     if len({frozenset(v) for v in rep_sets.values()}) > 1:
         fail("the cases have different runs: " + ", ".join(f"{k} {sorted(v)}" for k, v in rep_sets.items())
              + "; rerun the missing ones")
@@ -222,6 +234,9 @@ def main():
         say(f"- {'PASS' if ok else 'FAIL'}: {name}")
     if worse:
         say(f"  lower on: {', '.join(worse)}")
+    held = [c["id"] for c in cases if c["role"] == "held-out"]
+    hb, hc = sum(score["baseline"][i] for i in held), sum(score["candidate"][i] for i in held)
+    say(f"- held-out cases: {hb:g} -> {hc:g} caught" + ("" if hc > hb else ", no gain: the change may only fit the cases it came from"))
     say(f"\nVerdict: {'the candidate passes' if passed else 'the candidate does not pass'} "
           f"({tot['baseline']:g} -> {tot['candidate']:g} caught; not-real {nz['baseline']} -> {nz['candidate']}, limit {noise_limit:g})")
     (rd / "tally.md").write_text("\n".join(out) + "\n")
