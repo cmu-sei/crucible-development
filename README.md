@@ -240,9 +240,28 @@ Once the container is running with valid Bedrock credentials, run `codex` in the
 
 ## Agent PRs and Reviews
 
-When you ask Claude Code or Codex to open a PR, it has the change reviewed independently first, then opens the PR with a release-notes description and a `risk:low`, `risk:medium` or `risk:high` label. You can also ask an agent for a review on its own, of a branch, your uncommitted changes, or anyone's PR.
+When you ask Claude Code or Codex to open a PR, it has the change reviewed independently first, then opens the PR with a release-notes description and a `risk:low`, `risk:medium` or `risk:high` label. A high-risk PR also gets a `risk-reason:` label saying why: `auth`, `data` (migrations and other irreversible data changes), `realm` (Keycloak), or `score` when the category ratings alone made it high. You can also ask an agent for a review on its own, of a branch, your uncommitted changes, or anyone's PR.
 
 Agents can't open a PR that skipped the review. To open one anyway, run `gh pr create` yourself in a terminal.
+
+Each review runs in its own session, so it isn't anchored on the author's reasoning, and Medium and High also get a reviewer from the other vendor's model:
+
+```mermaid
+flowchart LR
+    ask["Ask for a PR"] --> prep["Build, test,<br/>simplify"] --> risk{"Risk"}
+    risk -->|Low| low["Claude high"]
+    risk -->|Medium| med["Claude high<br/>+ Codex"]
+    risk -->|High| high["Claude xhigh<br/>+ Codex"]
+    low & med & high --> fix["Fix or decline;<br/>re-check test changes,<br/>and at Medium/High<br/>all but minor fixes"] --> gate{"Gate"}
+    gate -->|done| pr["Draft PR<br/>+ risk label"]
+    gate -->|missing| blocked["Blocked"]
+```
+
+The Claude reviewer runs `/code-review` at the level shown. Reviewers check the change against the task, and look beyond the diff: other code that uses what changed, existing safeguards, environment assumptions, failure modes, and existing deployments. They also check that no existing test was weakened, skipped or deleted to hide a defect, and that new tests can fail. The PR description lists the existing tests the branch changed (the first 50, with a count of the rest).
+
+Before fixing findings, the agent prints its plan for each one. It asks you first about any fix that would add a new mechanism, change files the branch hadn't touched, or change how the code behaved before the branch.
+
+To re-review an existing PR that isn't from a fork, give the agent its number or URL. It reviews the PR's own base and head on a temporary branch, and updates the Risk & Review section and label only if you ask.
 
 The details live in the skills in [`.devcontainer/skills`](.devcontainer/skills): `crucible-pr`, `crucible-review` and `crucible-merge-risk`.
 
