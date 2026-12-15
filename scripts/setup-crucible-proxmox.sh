@@ -101,6 +101,7 @@ declare -A RESOURCE_IDS=(
     [puppy_vm]="6fac2d5e-be7c-6e4d-ce8f-5cbe9c6daf4c"
     [alpine_vm]="7cbe3e6c-cf8e-7e5e-de9c-6ccfac7ebc5d"
     [tinycore_vm]="8ccc4f7e-dc9e-8e6f-ee0c-7edccc8fcc6e"
+    [desktop_vm]="8493f572-220f-45fe-a142-23f7dc3ca8d4"
 
     # Caster Projects
     [caster_project1]="3584598e-bebe-4ecb-9f5e-2c52a2971a68"
@@ -3544,13 +3545,15 @@ register_player_vms() {
     register_player_vm "${RESOURCE_IDS[puppy_vm]}" "puppy-test" "$PUPPY_PROXMOX_ID" "$admin_team_id" "$token" || failures=$((failures + 1))
     register_player_vm "${RESOURCE_IDS[alpine_vm]}" "alpine-linux-template" "$ALPINE_PROXMOX_ID" "$admin_team_id" "$token" || failures=$((failures + 1))
     register_player_vm "${RESOURCE_IDS[tinycore_vm]}" "tinycore-linux-template" "$TINYCORE_PROXMOX_ID" "$admin_team_id" "$token" || failures=$((failures + 1))
+    # The desktop is the one test VM whose console resizes and shares the clipboard (see create_desktop_template).
+    register_player_vm "${RESOURCE_IDS[desktop_vm]}" "debian-desktop-template" "$DESKTOP_PROXMOX_ID" "$admin_team_id" "$token" || failures=$((failures + 1))
 
     if [ "$failures" -gt 0 ]; then
         log_error "$failures VM(s) failed to register"
         return 1
     fi
 
-    log_success "3 VMs registered"
+    log_success "4 VMs registered"
 }
 
 # ============================================================
