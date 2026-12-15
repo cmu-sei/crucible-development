@@ -265,6 +265,8 @@ To re-review an existing PR that isn't from a fork, give the agent its number or
 
 The details live in the skills in [`.devcontainer/skills`](.devcontainer/skills): `crucible-pr`, `crucible-review` and `crucible-merge-risk`.
 
+To improve the reviewers, ask an agent to look back at recent PRs (30 days by default) with the `improve-crucible-prs` skill. It finds defects that people caught after a PR opened, proposes one reviewer change aimed at the most common kind, and replays past PRs through the reviewers before and after the change. Each replay runs in a sandbox that holds only the PR as it was first reviewed, and grading is blind. It reports whether the change caught more without adding noise, and leaves applying it to you.
+
 ## Playwright Testing
 
 The dev container includes [Playwright](https://playwright.dev/) for end-to-end testing of Crucible applications. Dependencies (Node.js packages and Chromium browser) are installed automatically during container creation.
