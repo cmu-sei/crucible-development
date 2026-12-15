@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Keep the review record for the current branch. Run from inside the repo (or worktree).
 #
-#   record.sh init <base-branch> <author-cli>     start a fresh record (author-cli: the CLI you're running in)
+#   record.sh init <base> <author-cli> [<owner/name>]  start a fresh record (author-cli: the CLI you're running in;
+#                                                 owner/name: the PR's repo, if it isn't origin's)
 #   record.sh add-run <pass> <run-dir>            add a completed review.sh run (pass: simplify|risk|review|recheck)
 #   record.sh dispose <run-dir> <id> fixed|applied <commit>
 #   record.sh dispose <run-dir> <id> declined "<reason>"
@@ -60,9 +61,9 @@ branch_test_changes() {
 cmd=${1:-}; shift || true
 case $cmd in
   init)
-    [[ $# -eq 2 ]] || die "usage: record.sh init <base-branch> <author-cli>"
+    [[ $# -eq 2 || $# -eq 3 ]] || die "usage: record.sh init <base> <author-cli> [<owner/name>]"
     jq -e --arg a "$2" '.tiers.low | has($a)' "$REVIEWERS" >/dev/null || die "no tiers for author CLI '$2' in reviewers.json"
-    repo=$(gh repo view --json nameWithOwner -q .nameWithOwner </dev/null)
+    repo=${3:-$(gh repo view --json nameWithOwner -q .nameWithOwner </dev/null)}
     # The branch name, as gh pr create --base takes it (origin/main -> main).
     jq -n --arg repo "$repo" --arg base "${1#origin/}" --arg head "$branch" --arg author "$2" \
       '{version: 1, repo: $repo, base: $base, head_branch: $head, author_cli: $author,
