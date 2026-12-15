@@ -49,9 +49,9 @@ WRAPPERS = {
 SHELLS = {"bash", "sh", "zsh", "dash"}
 REQUIRED_SECTIONS = {
     "Summary": re.compile(r"^##\s*Summary\b", re.M | re.I),
-    "User-facing changes": re.compile(r"^##\s*User[- ]facing changes\b", re.M | re.I),
-    "Risk & review": re.compile(r"<summary>\s*Risk & review\b", re.I),
-    "Technical details": re.compile(r"<summary>\s*Technical details\s*</summary>", re.I),
+    "User-Facing Changes": re.compile(r"^##\s*User[- ]facing changes\b", re.M | re.I),
+    "Risk & Review": re.compile(r"<summary>\s*Risk & Review\b", re.I),
+    "Technical Details": re.compile(r"<summary>\s*Technical Details\s*</summary>", re.I),
 }
 
 
