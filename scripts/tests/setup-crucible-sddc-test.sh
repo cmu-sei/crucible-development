@@ -46,7 +46,7 @@ printf 'Vsphere__Hosts__0__Address=vc1\nVsphere__Hosts__0__DsName=ds\nVsphere__H
 
 # run <body>: source the script in a subshell with test settings, then run the body. Prints output; returns its status.
 run() {
-    ( SDDC_POOL="${POOL:-DC/Cl/Pool}"; SDDC_DEV_ID="${DEV-xyz}"
+    ( SDDC_POOL="${POOL:-DC/Cl/Pool}"; SDDC_DEV_ID="${DEV-xyz}"; SDDC_DEBIAN="${DEBIAN:-0}"   # Debian's tests turn it on
       # shellcheck source=/dev/null
       source "$SCRIPT"
       ENV_NAME=t; PROFILE_DIR="$PROFILE"; STATE_FILE="$WORK/state.json"; VIEW_NAME=v; CACHE_DIR="$WORK/cache"
@@ -510,6 +510,22 @@ reset_fake; state "$S"; out=$(run 'warn_state_dev'); [[ -z "$out" ]] || fail "wa
 topo ""; sed -i "s/^Core__Tenant=.*/Core__Tenant=mojotst/" "$PROFILE/topomojo.conf"; out=$(run 'check_topomojo_profile' || true); [[ "$out" == *"set Core__Tenant=mojoxyzz"* ]] || fail "the tenant failure doesn't give the line to set: $out"
 topo ""
 pass "the view and workspace names carry the id, status and preflight warn about a state made with another id, and a wrong tenant names the fix"
+
+# ---------------------------------------------------------------- Debian desktop
+DEB=debian-live-13.8.0-amd64-xfce.iso
+deb_sums() { printf '%s  debian-live-13.8.0-amd64-lxqt.iso\n%s *%s\n%s  %s.contents\n' aaa "$(printf deb | sha256sum | awk '{print $1}')" "$DEB" bbb "$DEB"; }
+reset_fake
+out=$(DEBIAN=1 run "state_init; check_state_target setup; curl() { $(declare -f deb_sums | sed 1,2d | sed '$d'); }; DEB=$DEB; fetch() { printf deb > \"\$2\"; }; seed_debian") || fail "seeding Debian failed: $out"
+grep -qE "^datastore.upload .* crucible-dev-xyz/caster/iso/$DEB$" "$FAKE/log" || fail "the Xfce ISO named in SHA256SUMS was not uploaded to the sandbox: $(cat "$FAKE/log")"
+grep -qE "^vm.create .*-c 2 -m 2048 -g debian11_64Guest .*\[ds\] crucible-dev-xyz/caster/iso/$DEB crucible-test-xyz-debian$" "$FAKE/log" || fail "the Debian VM was not made in the sandbox from that ISO: $(cat "$FAKE/log")"
+jq -e --arg p "crucible-dev-xyz/caster/iso/$DEB" '(.files | index($p)) and any(.vms[]; .name == "crucible-test-xyz-debian" and .uuid)' "$WORK/state.json" >/dev/null || fail "the Debian ISO and VM were not recorded for clean: $(cat "$WORK/state.json")"
+reset_fake
+out=$(DEBIAN=1 run 'state_init; check_state_target setup; curl() { printf "aaa  debian-live-13.8.0-amd64-lxqt.iso\n"; }; seed_debian; echo DONE') || fail "a missing Debian ISO stopped setup: $out"
+[[ "$out" == *DONE* && "$out" == *"skipped crucible-test-xyz-debian"* ]] && ! grep -q '^vm.create' "$FAKE/log" || fail "with no Xfce ISO listed, Debian was not skipped with a warning: $out"
+reset_fake; mkdir -p "$WORK/cache"; echo iso > "$WORK/cache/TinyCore-15.0.iso"
+out=$(run 'state_init; check_state_target setup; verify_pinned_sha256() { :; }; fetch() { :; }; seed_debian() { echo SEEDED; }; build_sandbox' || true)
+[[ "$out" != *SEEDED* ]] || fail "SDDC_DEBIAN=0 still seeded Debian"
+pass "setup seeds a Debian live Xfce VM from the ISO SHA256SUMS names, records it for clean, skips it with a warning when none is listed, and SDDC_DEBIAN=0 skips it"
 
 # ---------------------------------------------------------------- Player VM app
 # vm_app <team instances json> <view apps json>: run ensure_vm_app against canned Player answers; writes go to the log

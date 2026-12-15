@@ -90,6 +90,12 @@ UBUNTU_OVA="ubuntu-24.04-server-cloudimg-amd64.ova"
 TINYCORE_ISO="TinyCore-15.0.iso"
 TINYCORE_URL="http://tinycorelinux.net/15.x/x86/release/$TINYCORE_ISO"
 TINYCORE_SHA256="c1d8dbf7e93de0a9de256e9d3e77e7c1a4c8c07507bf60445904ad51cc12ca2a"
+# Debian's live Xfce desktop (~3.7 GB), for console tests on a full desktop: its Xorg follows VMware's absolute pointer,
+# which TinyCore's X server does not. current-live renames the ISO each point release, so setup reads the name from
+# SHA256SUMS. SDDC_DEBIAN=0 skips it.
+DEBIAN_LIVE_BASE="https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid"
+DEBIAN_LIVE_PATTERN='^debian-live-[0-9.]+-amd64-xfce\.iso$'
+SDDC_DEBIAN="${SDDC_DEBIAN:-1}"
 
 DRY_RUN=0
 ASSUME_YES=0
@@ -166,6 +172,7 @@ set_sandbox_names() {
     NAME_PREFIX="crucible-test-$SDDC_DEV_ID-"
     NAME_TINYCORE="${NAME_PREFIX}tinycore"
     NAME_UBUNTU="${NAME_PREFIX}ubuntu"
+    NAME_DEBIAN="${NAME_PREFIX}debian"
     # TopoMojo names its VMs <template>#<gamespace>, so vCenter shows whose they are. The env is in the name, like the
     # workspace's: two profiles sharing a template could never clean it, because the other's workspace still links it.
     NAME_TOPO_TEMPLATE="${NAME_PREFIX}tinycore-topomojo-$ENV_NAME"
@@ -739,12 +746,38 @@ record_vm() { # record_vm <vm>: remember the VM and the UUID it was created with
         '.vms |= (if any(.[]; .name == $n) then map(if .name == $n then .uuid = $u else . end) else . + [{"name":$n,"uuid":$u}] end)'
 }
 
+# Debian live Xfce: an empty VM booting the ISO to a desktop, like TinyCore's but sized for a desktop
+seed_debian() {
+    local name iso ds_iso
+    if [[ $DRY_RUN -eq 1 ]]; then name="debian-live-<current>-amd64-xfce.iso"
+    else
+        name=$(curl -fsL -m 60 "$DEBIAN_LIVE_BASE/SHA256SUMS" | awk '{sub(/^\*/, "", $2); print $2}' | grep -E "$DEBIAN_LIVE_PATTERN" | head -1) || true
+        [[ -n "$name" ]] || { warn "no live Xfce ISO listed at $DEBIAN_LIVE_BASE/SHA256SUMS; skipped $NAME_DEBIAN"; return 0; }
+    fi
+    iso="$CACHE_DIR/$name"; ds_iso="$SDDC_CASTER_DIR/iso/$name"
+    fetch "$DEBIAN_LIVE_BASE/$name" "$iso" || { warn "could not download $name; skipped $NAME_DEBIAN"; return 0; }
+    [[ $DRY_RUN -eq 1 || -s "$iso" ]] && verify_sha256 "$iso" "$DEBIAN_LIVE_BASE/SHA256SUMS" "$name" "$DEBIAN_LIVE_BASE/$name"
+    if ! ds_file_exists "$ds_iso"; then
+        vc_write "$ds_iso" datastore.upload -ds "$DS_NAME" "$iso" "$ds_iso"
+        state_update --arg p "$ds_iso" '.files += [$p] | .files |= unique'
+    fi
+    if ! vm_exists "$NAME_DEBIAN"; then
+        # debian11_64Guest, not debian12: the cluster makes vmx-19 VMs, and debian12_64Guest needs vmx-20, so no host would run it.
+        vc_write "$NAME_DEBIAN" vm.create -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" \
+            -c 2 -m 2048 -g debian11_64Guest -net "$SDDC_VM_NETWORK" -on=false -disk 1GB -iso "[$DS_NAME] $ds_iso" "$NAME_DEBIAN"
+        record_vm "$NAME_DEBIAN"
+    else
+        warn_unowned "$NAME_DEBIAN"
+    fi
+    if ensure_powered_on "$NAME_DEBIAN"; then ok "$NAME_DEBIAN ready (boots to the live desktop)"; fi
+}
+
 build_sandbox() {
     printf '\nSandbox in %s\n' "$SDDC_POOL"
     vc_write "$SDDC_DS_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_DS_DIR"
     # Both sub-folders are made here, before TopoMojo first connects: on vSAN the root is one storage object, and
     # TopoMojo may not create missing parent folders itself. ISOs here share the root's space limit (vSAN default
-    # ~255 GB), so keep only TinyCore-sized test ISOs; no large ISO libraries.
+    # ~255 GB), so keep only the seed ISOs (TinyCore, and the ~3.7 GB Debian desktop); no large ISO libraries.
     vc_write "$SDDC_CASTER_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_CASTER_DIR"
     vc_write "$SDDC_CASTER_DIR/iso" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_CASTER_DIR/iso"
     vc_write "$SDDC_TOPO_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_TOPO_DIR"
@@ -775,6 +808,8 @@ build_sandbox() {
         warn_unowned "$NAME_TINYCORE"
     fi
     if ensure_powered_on "$NAME_TINYCORE"; then ok "$NAME_TINYCORE ready"; fi
+
+    [[ "$SDDC_DEBIAN" == 0 ]] || seed_debian
 
     # Ubuntu: OVA import, marked as a template
     local ova="$CACHE_DIR/$UBUNTU_OVA"
@@ -890,7 +925,12 @@ register_player() {
     ensure_view; ensure_team; ensure_vm_app
     state_update --arg v "$VIEW_ID" '.viewId=$v'
     local name uuid
-    for name in "$NAME_TINYCORE"; do   # the template is not a running VM, so only the ISO VM has a console
+    for name in "$NAME_TINYCORE" "$NAME_DEBIAN"; do   # the Ubuntu template is not a running VM, so only the ISO VMs have consoles
+        # Debian is optional, and its seeding only warns when it fails, so a missing Debian VM is no failure here
+        if [[ "$name" == "$NAME_DEBIAN" ]]; then
+            [[ "$SDDC_DEBIAN" != 0 ]] || continue
+            [[ $DRY_RUN -eq 1 ]] || vm_exists "$name" || continue
+        fi
         uuid=$(vm_uuid "$name")
         if [[ -n "$uuid" ]]; then register_vm "$name" "$uuid"
         elif [[ $DRY_RUN -eq 1 ]]; then printf '  dry   register %s (BIOS UUID read from vCenter)\n' "$name"
