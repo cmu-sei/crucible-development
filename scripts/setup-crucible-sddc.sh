@@ -30,7 +30,9 @@
 #   profile    Write the per-developer settings preflight checks (TopoMojo tenant, pool and stores, the console proxy, and
 #              VMC's NSX values when unset) into an existing profile, backing up each file it changes.
 #              configure-hypervisors.sh sddc makes a new profile and then runs this. The console proxy comes from
-#              SDDC_CONSOLE_HOST, else the profile, else a prompt. Changes are printed; passwords are never touched.
+#              SDDC_CONSOLE_HOST, else the profile, else a prompt. So does the optional proxy player-vm-api uses to reach
+#              the private ESXi hosts (SDDC_HOST_PROXY, e.g. socks5://host.docker.internal:1080; set it to empty for
+#              none). Changes are printed; passwords are never touched.
 #   preflight  Check profiles, TopoMojo safety settings, vCenter, console proxy, govc and local services
 #   setup      preflight, then build the sandbox (folders, images, VMs), register it in Player, and add a TopoMojo
 #              workspace that deploys into it
@@ -524,6 +526,27 @@ check_vcenter() {
         [[ $DRY_RUN -eq 1 ]] || bad "could not log in to $VC_HOST with the profile login"; return; fi
     vc_read pool.info "$SDDC_GOVC_POOL" >/dev/null && ok "sandbox pool exists: $SDDC_POOL" || bad "sandbox pool not found: $SDDC_POOL"
     vc_read datastore.info "$DS_NAME" >/dev/null && ok "datastore exists: $DS_NAME" || bad "datastore not found: $DS_NAME"
+    check_esxi_reach
+}
+
+# player-vm-api sends guest file transfers (task scripts, their output) straight to the ESXi host running the VM, so
+# each host of the sandbox's cluster must answer on 443 from here, directly or through the profile's HTTPS_PROXY.
+check_esxi_reach() {
+    local proxy cluster=${SDDC_GOVC_POOL%%/Resources/*} h code down=() n=0
+    proxy=$(conf_get "$PROFILE_DIR/player-vm-api.conf" HTTPS_PROXY)
+    # .NET hands a host name to a socks5 proxy to resolve; curl does that only with socks5h
+    local curl_proxy=${proxy/#socks5:\/\//socks5h://}
+    while IFS= read -r h; do
+        [[ -n "$h" ]] || continue
+        h=${h##*/}; n=$((n + 1))
+        code=$(curl -sk -o /dev/null -m 10 -w '%{http_code}' ${proxy:+--proxy "$curl_proxy"} "https://$h/" 2>/dev/null) || true
+        [[ "$code" =~ ^[1-5][0-9][0-9]$ && "$code" != 000 ]] || down+=("$h")
+    done < <(vc_read ls -t HostSystem "$cluster" 2>/dev/null)
+    if [[ $n -eq 0 ]]; then warn "could not list the ESXi hosts of $cluster; their reachability is unchecked"
+    elif [[ ${#down[@]} -eq 0 ]]; then ok "all $n ESXi host(s) answer on 443${proxy:+ through $proxy}"
+    elif [[ -n "$proxy" ]]; then bad "ESXi host(s) not reachable through $proxy: ${down[*]}"
+    else warn "ESXi host(s) not reachable from here: ${down[*]}; VM tasks and file transfers will fail. Set SDDC_HOST_PROXY and rerun profile"
+    fi
 }
 
 cmd_preflight() {
@@ -597,6 +620,25 @@ console_host() {
     CONSOLE_HOST=$h
 }
 
+# The proxy player-vm-api uses to reach the ESXi hosts, which sit on the SDDC's private network: guest file transfers
+# (task scripts and their output) go to the host that runs the VM, not through vCenter. SDDC_HOST_PROXY, else what the
+# profile already has, else asked for; blank means none (the hosts are reachable from here). A socks5:// proxy hands
+# host names to the far side to resolve, so it also works where only the far side resolves them.
+host_proxy() {
+    local p=${SDDC_HOST_PROXY-} asked=0
+    if [[ -z "${SDDC_HOST_PROXY+x}" ]]; then
+        p=$(conf_get "$PROFILE_DIR/player-vm-api.conf" HTTPS_PROXY)
+        if [[ -z "$p" ]] && is_tty; then
+            read -r -p "Proxy to reach this SDDC's ESXi hosts, e.g. socks5://host.docker.internal:1080 (blank for none): " p || true
+            asked=1
+        fi
+    fi
+    [[ -z "$p" || "$p" =~ ^(socks5h?|socks4a?|https?)://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}/?$ ]] ||
+        die "the host proxy must be scheme://host:port (socks5, socks4, http or https), got '$p'"
+    [[ $asked -eq 0 || -n "$p" ]] || printf '  none  no host proxy; set SDDC_HOST_PROXY later if the ESXi hosts are not reachable from here\n'
+    HOST_PROXY=$p
+}
+
 # Writes the settings preflight demands into a vSphere profile, making the profile first when it doesn't exist.
 cmd_profile() {
     local pvm="$PROFILE_DIR/player-vm-api.conf" topo="$PROFILE_DIR/topomojo.conf" store k
@@ -610,6 +652,7 @@ cmd_profile() {
     load_vcenter
     [[ -n "$DS_NAME" && "$DS_NAME" != *'<'* && "$DS_NAME" != *[\[\]]* ]] || die "Vsphere__Hosts__0__DsName in ${pvm#$REPO_ROOT/} is not a datastore name: '$DS_NAME'"
     console_host
+    host_proxy
     store="[$DS_NAME] $SDDC_TOPO_DIR"
     # always set: these keep TopoMojo inside this developer's sandbox
     profile_set "$topo" Core__Tenant "$TOPO_TENANT"
@@ -621,6 +664,12 @@ cmd_profile() {
     profile_set "$pvm" RewriteHost__RewriteHost true
     profile_set "$pvm" RewriteHost__RewriteHostUrl "$CONSOLE_HOST"
     profile_set "$pvm" RewriteHost__RewriteHostQueryParam vmhost
+    # .NET reads HTTPS_PROXY for every https call player-vm-api makes; local services (Keycloak) stay direct. With no
+    # proxy, any already in the profile stays: this command only adds settings.
+    if [[ -n "$HOST_PROXY" ]]; then
+        profile_set "$pvm" HTTPS_PROXY "$HOST_PROXY"
+        profile_set "$pvm" NO_PROXY localhost,127.0.0.1 keep
+    fi
     profile_set "$topo" Pod__TicketUrlHandler querystring keep
     profile_set "$topo" Core__ConsoleHost "$CONSOLE_HOST"
     # VMC's NSX networking; kept when the profile already sets them

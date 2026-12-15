@@ -612,6 +612,37 @@ printf 'Vsphere__Hosts__0__Address=vc1\nVsphere__Hosts__0__DsName=ds\nVsphere__H
 topo ""
 pass "profile refuses without a console proxy host, with a bad one, and without a profile when it can't run the guided setup"
 
+# ---------------------------------------------------------------- ESXi host proxy
+profile_files
+out=$(SDDC_CONSOLE_HOST=proxy.example SDDC_HOST_PROXY=socks5://gw.example:1080 run 'cmd_profile') || fail "profile with a host proxy failed: $out"
+grep -qxF HTTPS_PROXY=socks5://gw.example:1080 "$PROFILE/player-vm-api.conf" && grep -qxF NO_PROXY=localhost,127.0.0.1 "$PROFILE/player-vm-api.conf" ||
+    fail "profile did not write the host proxy: $(cat "$PROFILE/player-vm-api.conf")"
+grep -q PROXY "$PROFILE/topomojo.conf" && fail "profile put the host proxy in topomojo.conf"
+sed -i 's/^NO_PROXY=.*/NO_PROXY=localhost,10.0.0.9/' "$PROFILE/player-vm-api.conf"
+out=$(SDDC_HOST_PROXY=socks5://gw2.example:1080 run 'cmd_profile') || fail "a second profile with a host proxy failed: $out"
+grep -qxF HTTPS_PROXY=socks5://gw2.example:1080 "$PROFILE/player-vm-api.conf" && grep -qxF NO_PROXY=localhost,10.0.0.9 "$PROFILE/player-vm-api.conf" ||
+    fail "a new proxy was not set, or a set NO_PROXY was not kept: $(cat "$PROFILE/player-vm-api.conf")"
+out=$(run 'cmd_profile') || fail "profile with the proxy only in the profile failed: $out"
+grep -qxF HTTPS_PROXY=socks5://gw2.example:1080 "$PROFILE/player-vm-api.conf" || fail "profile dropped the profile's proxy when SDDC_HOST_PROXY is unset"
+out=$(SDDC_HOST_PROXY='gw.example:1080' run 'cmd_profile; echo DONE') || true
+[[ "$out" != *DONE* && "$out" == *"scheme://host:port"* ]] || fail "profile took a host proxy without a scheme: $out"
+profile_files
+out=$(SDDC_CONSOLE_HOST=proxy.example run 'cmd_profile') || fail "profile without a host proxy failed: $out"
+grep -q PROXY "$PROFILE/player-vm-api.conf" && fail "profile wrote a proxy no one gave: $(cat "$PROFILE/player-vm-api.conf")"
+pass "profile writes an optional ESXi host proxy to player-vm-api.conf only, keeps a set NO_PROXY and the profile's proxy, and refuses one without a scheme"
+
+hosts_stub='vc_read() { [[ "$1 $2 $3 $4" == "ls -t HostSystem /DC/host/Cl" ]] && printf "/DC/host/Cl/esx1\n/DC/host/Cl/esx2\n"; }'
+out=$(run "$hosts_stub"'; curl() { printf "%s\n" "$*" >> "$FAKE/log"; printf 200; }; FAILS=0; check_esxi_reach; echo "fails=$FAILS"')
+[[ "$out" == *"all 2 ESXi host(s) answer on 443"* && "$out" != *through* && "$out" == *fails=0* ]] || fail "reachable hosts were not reported ok: $out"
+profile_files; printf 'HTTPS_PROXY=socks5://gw.example:1080\n' >> "$PROFILE/player-vm-api.conf"; : > "$FAKE/log"
+out=$(run "$hosts_stub"'; curl() { printf "%s\n" "$*" >> "$FAKE/log"; [[ "$*" == *esx2* ]] && printf 000 || printf 200; }; FAILS=0; check_esxi_reach; echo "fails=$FAILS"')
+[[ "$out" == *"FAIL  ESXi host(s) not reachable through socks5://gw.example:1080: esx2"* && "$out" == *fails=1* ]] || fail "a host down through the proxy did not fail preflight: $out"
+grep -q -- '--proxy socks5h://gw.example:1080 https://esx1/' "$FAKE/log" || fail "the check did not go through the proxy, resolving names on its far side: $(cat "$FAKE/log")"
+profile_files
+out=$(run "$hosts_stub"'; curl() { printf 000; }; FAILS=0; check_esxi_reach; echo "fails=$FAILS"')
+[[ "$out" == *"warn  ESXi host(s) not reachable from here: esx1 esx2"*"SDDC_HOST_PROXY"* && "$out" == *fails=0* ]] || fail "unreachable hosts without a proxy did not warn: $out"
+pass "preflight checks every ESXi host of the sandbox cluster on 443, through the profile's proxy (failing) or directly (warning)"
+
 mkdir -p "$WORK/repo2/scripts"
 out=$(run 'REPO_ROOT="$WORK/repo2"; SCRIPT_DIR="$WORK/repo2/scripts"; parse_args profile newenv; echo PARSED') || true
 [[ "$out" == *PARSED* ]] || fail "profile refused an env with no profile directory yet: $out"
