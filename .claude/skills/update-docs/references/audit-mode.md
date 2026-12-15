@@ -45,12 +45,26 @@ and UI resources are `Running` / `Healthy`. If they aren't, ask the user whether
 (with the aspire-orchestration skill; `Launch__AddAllApplications=false` and `Launch__<App>=true`
 start only this app) or to audit from the code alone and skip the screenshot audit.
 
-**1c. Read the current guide fully into your context.** Use `Read` on
-`/mnt/data/crucible/crucible-docs/docs/<app>/index.md` with no offset. Don't summarize it with a
+**1c. Pin the docs base.** Create the worktree now, so the guide you read, the plan you write
+and the edits you make all start from the same commit:
+
+```bash
+git -C /mnt/data/crucible/crucible-docs fetch origin
+git -C /mnt/data/crucible/crucible-docs worktree add --no-track \
+  -b docs/<app>-audit-<short>-<tag>[-<short>-<tag>] /tmp/update-docs/<app>-audit/crucible-docs origin/main
+```
+
+For example `docs/cite-audit-api-1.14.0-ui-1.14.0`. Keep `/docs/` out of the worktree path: the
+docs repo's `no-empty-sections` lint rule applies to any path containing `/docs/`. If the
+worktree or branch exists from an earlier audit, ask whether to reuse or remove it. Note the
+base commit (`git -C <worktree> rev-parse HEAD`) in the plan's header.
+
+**1d. Read the current guide fully into your context.** Use `Read` on
+`/tmp/update-docs/<app>-audit/crucible-docs/docs/<app>/index.md` with no offset. Don't summarize it with a
 subagent. You'll write replacement copy that matches its style and cite its line numbers, and a
 summary loses that. A guide is typically 1000-2000 lines, which fits.
 
-**1d. Dispatch a Haiku subagent, in parallel with 1c, to digest the tests.** Tests are a hint
+**1e. Dispatch a Haiku subagent, in parallel with 1d, to digest the tests.** Tests are a hint
 source, not something you edit, so a summary is fine:
 
 > Read the Playwright test plan at `/mnt/data/crucible/crucible-tests/<app>/<app>-test-plan.md`
@@ -59,7 +73,7 @@ source, not something you edit, so a summary is fine:
 > running app (button names, tabs, URL routes, statuses, field names). Under 800 words. Do not
 > editorialize.
 
-**1e. Read any old plan** at `plans/<app>-update-plan.md` in the docs clone. It's one more hint:
+**1f. Read any old plan** at `plans/<app>-update-plan.md` in the docs clone. It's one more hint:
 it may describe changes already made.
 
 ## Step 2: Check the guide against the code
@@ -85,7 +99,7 @@ plan's "Unreleased" list. A release-mode run documents it once it ships.
 
 The tour below is for coverage: it's how an audit finds features the guide doesn't mention at
 all, which checking the guide's statements can't. Anything you find still has to be in the code
-at the tag. Put what isn't on the Unreleased list and move on.
+at the tag. Put anything that isn't in the code at the tag on the Unreleased list and move on.
 
 **Minimum coverage per app:**
 
@@ -122,8 +136,8 @@ Flag references to images that don't exist.
 Write `/mnt/data/crucible/crucible-docs/plans/<app>-update-plan.md` (`plans/` is gitignored;
 create it if missing). The plan must contain:
 
-1. **Header:** target file, the release checked for each repository, and the clone state from
-   step 1a.
+1. **Header:** target file, the docs base commit from step 1c, the release checked for each
+   repository, and the clone state from step 1a.
 2. **Executive summary:** 3-6 bullets of change.
 3. **Section-by-section edits.** For each one: the line numbers or heading, the replacement copy
    (not "update X"), and why, with the code citation at the tag.
@@ -148,17 +162,9 @@ Give the user the plan path and a one-paragraph summary, and ask for approval be
 
 ## Step 4: Implement
 
-After approval, create a worktree on a local branch, so the user's clone stays as it is and the
-verifier can read a fixed commit:
-
-```bash
-git -C /mnt/data/crucible/crucible-docs fetch origin
-git -C /mnt/data/crucible/crucible-docs worktree add --no-track \
-  -b docs/<app>-audit-<short>-<tag>[-<short>-<tag>] /tmp/update-docs/<app>-audit/crucible-docs origin/main
-```
-
-For example `docs/cite-audit-api-1.14.0-ui-1.14.0`. Keep `/docs/` out of the worktree path: the
-docs repo's `no-empty-sections` lint rule applies to any path containing `/docs/`.
+After approval, edit in the worktree from step 1c, at the base the plan was written against.
+Don't rebase it onto a newer `origin/main` first: if you must, check the sections the plan
+touches again before applying it. The user's own clone stays as it is.
 
 Apply the plan yourself with `Edit`: you have the guide in context, and the plan has the copy.
 Work through the execution checklist in order and change nothing the plan doesn't. For each
@@ -176,7 +182,7 @@ Commit: imperative one-line subjects, no trailers. Don't push.
 
 Spawn an **accuracy verifier** with `model: "sonnet"` and the accuracy verifier brief from
 [verifier-briefs.md](verifier-briefs.md). Fill in the shared block for an audit (each repository
-as `<Repo>: <tag>`, "audit, whole guide"), the worktree, `origin/main`'s SHA as the base, your
+as `<Repo>: <tag>`, "audit, whole guide"), the worktree, the base commit from step 1c, your
 commit, the scope "text: the whole diff" and the claims file `/tmp/update-docs/<app>-audit/claims-1.md`.
 For a diff that adds more than about 300 lines, split it by heading across up to 3 verifiers. If
 you replaced screenshots, add one verifier with the scope "screenshots only". Alongside them,

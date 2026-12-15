@@ -73,7 +73,8 @@ ones. There's one file per guide because a release run can open several docs PRs
 separate files don't conflict. The marker records the text being current for that release.
 Stale screenshots flagged in the PR don't hold it back.
 
-When a guide has no relevant changes, don't open a PR just to move the marker. The next run
+When a guide has no relevant changes, and no screenshots the releases made stale, don't open a
+PR just to move the marker. The next run
 reviews that range again, which costs little. Say so in the report.
 
 ## 1. Range
@@ -81,9 +82,16 @@ reviews that range again, which costs little. Say so in the report.
 Run `scripts/docs-range.sh <targets> [--to ...]`. For each guide it prints the marker on
 `origin/main`, each repository's documented release, the target release and the releases in
 between, the local clone's state against the target tag, and open docs PRs touching the guide.
-It exits 3 when a GitHub call failed; rerun it before deciding anything about that repository.
+It exits 3 when it printed an ERROR. Read those lines: rerun for a failed GitHub call or fetch,
+and fix the marker or the `--to` pin for one that names something that isn't a published release.
+A guide whose status is ERROR isn't up to date; decide nothing about it until the error is gone.
 
-Drop repositories that are up to date, and guides with nothing left. Show the user a short table
+Drop repositories that are up to date, and guides with nothing left. For each guide you keep,
+note its other repositories, the **companions**, and the release of each that was latest when
+the guide's target was published
+(`gh release list -R cmu-sei/<Repo> --exclude-drafts --exclude-pre-releases --json tagName,publishedAt`).
+They aren't documented, but the writer and verifiers read them to check the other layer: a UI
+release's who-can claims also depend on its API. Show the user a short table
 of guide, repository, documented release, target, releases in range, and open docs PRs. This
 table is information, not a question.
 
@@ -97,7 +105,14 @@ Ask once, with AskUserQuestion, combining what applies:
   release if the docs are known to be further behind.
 - **An open `[RELEASE-MODE]` docs PR for the same guide** (it edits the guide's marker). Recommend
   updating that PR: the writer works on its branch, extends it to the new target, and refreshes
-  the description. A second PR would conflict on the marker and the same sections.
+  the description. A second PR would conflict on the marker and the same sections. If the user
+  agrees, read the marker on that PR's branch. Add each of its entries as a `--to <Repo>=<tag>`
+  pin, unless this run targets a newer release of that repository, and rerun `docs-range.sh`.
+  Ranges start from the marker on `origin/main`, so the result covers the draft's releases and
+  the new ones together, and the PR keeps its links to both.
+- **Leftovers from an earlier run** of the same guide. A dry run keeps its worktree, branch and
+  scratch files under `/tmp/update-docs/<app>/`. If that branch has commits that no PR holds,
+  ask whether to delete it. Otherwise remove it without asking.
 
 Other people's open PRs that touch the guide aren't a question. Pass them to the writer, which
 still documents every change in the range on its own branch, even one another PR also covers.
@@ -105,6 +120,11 @@ This PR moves the marker past those releases, so leaving a change to a PR that m
 unmerged would lose it for good. The PR body lists the overlap so the authors can coordinate.
 
 ## 3. Start each guide
+
+Start each guide clean. If `/tmp/update-docs/<app>/` exists, remove its worktree
+(`git -C /mnt/data/crucible/crucible-docs worktree remove --force <path>`) and branch as step 2
+settled, then delete the directory. Stale `questions.md` or `screenshots.md` entries would
+otherwise end up in the new PR.
 
 For each guide, create its worktree from the latest `origin/main`, on a new branch that doesn't
 track it, so a push can't land on `main`. Name the branch after what it documents, so it's
@@ -120,7 +140,9 @@ git -C /mnt/data/crucible/crucible-docs worktree add --no-track \
 Keep `/docs/` out of the worktree path. The docs repo's `no-empty-sections` lint rule applies to
 any file whose path contains `/docs/`, so a worktree at `.../<app>/docs` makes it flag
 `README.md` and `CLAUDE.md`. When step 2 chose to update an open release-mode PR, check out that
-PR's branch in the worktree instead.
+PR's branch in the worktree instead (`git worktree add <path> <pr-branch>` after fetching it).
+Then the base for the writer and verifiers is that branch's merge-base with `origin/main`, not
+`origin/main` itself. Pass the PR number to the writer.
 
 Then, in one turn and for every guide, spawn:
 
@@ -130,12 +152,14 @@ Then, in one turn and for every guide, spawn:
 
 ## 4. Verify
 
-When a writer reports with a commit, start both of these in one turn:
+When a writer reports with a commit, start all three of these in one turn:
 
 - the **accuracy verifier**, pinned to the writer's commit. For a diff that adds more than about
   300 lines, split it by heading across up to 3 verifiers.
-- the **permissions and conditions verifier**, pinned to the same commit, over the whole diff.
+- the **permissions and conditions verifier**, pinned to the same commit, over the whole diff;
 - **phase B of the coverage verifier**: `SendMessage` it the worktree and the writer's commit.
+
+Give every verifier the guide's companions as well as its releases.
 
 When a writer reports that there's nothing to document, it has committed nothing. Still run
 phase B, so that "nothing to document" gets checked too.
@@ -188,7 +212,8 @@ End with:
   in no PR;
 - the "Noticed, out of scope" lists, briefly, as candidates for an audit-mode run.
 
-Then, if any screenshots were flagged, ask with AskUserQuestion whether to recapture them now:
+Then, if any screenshots were flagged and this isn't a dry run, ask with AskUserQuestion whether
+to recapture them now:
 all of them, the ones the user picks, or none. None leaves them as the PR says, for a person
 to recapture later. Remove the docs worktrees with `git worktree remove` once their branches
 are pushed, unless the user wants a recapture, which needs them. Keep them for a dry run.
@@ -211,10 +236,12 @@ are pushed, unless the user wants a recapture, which needs them. Keep them for a
    skill. To launch only the apps you need, set `Launch__AddAllApplications=false` and
    `Launch__<App>=true` (for example `Launch__Cite=true`) in the environment of `aspire start`.
    That leaves the user's appsettings alone.
-3. **After changing a UI clone's checkout,** delete that UI's `dist/` directory and restart its
-   resource. In the default prod UI mode, Aspire serves the built `dist/browser` and doesn't
-   rebuild just because the checkout changed. Wait for healthy resources with
-   `aspire wait <resource>`.
+3. **Rebuild every UI you'll capture,** whoever changed its checkout and when: delete its `dist/`
+   directory and restart its resource. In the default prod UI mode, Aspire serves the built
+   `dist/browser` and doesn't rebuild just because the checkout changed, so a clean clone at
+   the tag can still serve a build of `main`. If the AppHost links a local Crucible.Common.Ui
+   build into the UI, turn that off for the capture, so the UI uses the library version its
+   release pins. Wait for healthy resources with `aspire wait <resource>`.
 4. Spawn one **capturer** per guide, with [capturer-brief.md](capturer-brief.md), the UI URL and
    the writer's flagged list. It captures with `scripts/capture.mjs`, swaps the images in under
    versioned names, and commits.

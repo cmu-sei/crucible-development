@@ -24,8 +24,9 @@
 # --to pins the release to document for one repository and adds it to the targets.
 # Without --to, a repository's target is its latest application release.
 #
-# Exit status: 0; 2 for a bad target or --to; 3 when a GitHub call failed after its retries, the
-# docs clone couldn't be fetched, or a marker isn't valid.
+# Exit status: 0; 2 for a bad target or --to syntax; 3 when something below printed an ERROR: a
+# GitHub call or the docs fetch failed (rerun), or a marker or --to pin names something that
+# isn't a published release (fix the marker or the pin; rerunning won't help).
 
 set -uo pipefail
 
@@ -100,10 +101,11 @@ while [[ $# -gt 0 ]]; do
 done
 [[ ${#want[@]} -gt 0 ]] || usage
 
+export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
 retry() { # retry <cmd...>: GitHub drops connections now and then; an error must not read as "nothing"
   local out attempt
   for attempt in 1 2 3; do
-    if out=$("$@" 2>/dev/null); then printf '%s' "$out"; return 0; fi
+    if out=$(timeout 120 "$@" 2>/dev/null); then printf '%s' "$out"; return 0; fi
     [[ $attempt -lt 3 ]] && sleep $((attempt * 2))
   done
   return 1
@@ -112,7 +114,7 @@ clone_state() { # clone_state <repo> <tag>: the local clone against a release ta
   local r=$1 tag=$2 clone tsha head branch st dirty untracked ndiff rel state
   clone="$CRUCIBLE_ROOT/${CLONE[$r]}"
   if [[ ! -d $clone/.git ]]; then echo "  clone: NONE at $clone"; return; fi
-  git -C "$clone" fetch origin --tags --quiet 2>/dev/null || echo "  warning: tag fetch failed in $clone"
+  timeout 120 git -C "$clone" fetch origin --tags --quiet 2>/dev/null || echo "  warning: tag fetch failed in $clone"
   tsha=$(git -C "$clone" rev-parse -q --verify "refs/tags/$tag^{commit}")
   if [[ -z $tsha ]]; then echo "  clone: $clone (tag $tag not found locally)"; return; fi
   head=$(git -C "$clone" rev-parse HEAD)
@@ -132,10 +134,12 @@ clone_state() { # clone_state <repo> <tag>: the local clone against a release ta
   if [[ $dirty -gt 0 || $untracked -gt 0 ]]; then state="DIRTY: $dirty modified, $untracked untracked"; fi
   echo "  clone: $clone  branch: $branch  head: ${head:0:7} ($state)  $rel, $ndiff files differ from the tag"
 }
+rank() { case $1 in UP-TO-DATE) echo 0 ;; TO-DOCUMENT) echo 1 ;; NEEDS-BASELINE) echo 2 ;; *) echo 3 ;; esac; }
+bump() { [[ $(rank "$1") -gt $(rank "$app_status") ]] && app_status=$1; return 0; } # bump <status>: keep the worst
 vgt() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1) == "$1" ]]; } # $1 > $2
 
 errors=0
-if ! git -C "$DOCS" fetch origin main --quiet 2>/dev/null; then
+if ! timeout 120 git -C "$DOCS" fetch origin main --quiet 2>/dev/null; then
   echo "error: couldn't fetch origin/main in $DOCS; the markers below may be stale" >&2
   errors=$((errors + 1))
 fi
@@ -152,7 +156,7 @@ for a in "${APPS[@]}"; do
   marker=""
   if git -C "$DOCS" cat-file -e "origin/main:docs-releases/$a.json" 2>/dev/null; then
     if ! marker=$(git -C "$DOCS" show "origin/main:docs-releases/$a.json" 2>/dev/null) ||
-       ! jq -e 'type == "object" and all(.[]; type == "string")' >/dev/null 2>&1 <<<"$marker"; then
+       ! jq -e 'type == "object" and all(.[]; type == "string" and length > 0)' >/dev/null 2>&1 <<<"$marker"; then
       echo "marker on origin/main: ERROR docs-releases/$a.json isn't a JSON object of release strings. Fix it before documenting $a."
       errors=$((errors + 1)); echo; continue
     fi
@@ -167,26 +171,31 @@ for a in "${APPS[@]}"; do
   for r in "${repos[@]}"; do
     if ! tags=$(retry gh api --paginate "repos/$ORG/$r/releases?per_page=100" --jq \
       '.[] | select(.draft|not) | select(.prerelease|not) | .tag_name | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))'); then
-      echo "$r: ERROR reading releases after 3 tries. Rerun: docs-range.sh $r"; errors=$((errors + 1)); continue
+      echo "$r: ERROR reading releases after 3 tries. Rerun: docs-range.sh $r"; errors=$((errors + 1)); bump ERROR; continue
     fi
     tags=$(sort -V <<<"$tags" | sed '/^$/d')
-    if [[ -z $tags ]]; then echo "$r: no application releases"; continue; fi
+    if [[ -z $tags ]]; then
+      if [[ -n ${pin[$r]:-} ]]; then
+        echo "$r: ERROR --to ${pin[$r]}, but $r has no published application releases"; errors=$((errors + 1)); bump ERROR
+      else echo "$r: no application releases"; fi
+      continue
+    fi
     latest=$(tail -1 <<<"$tags")
     target=${pin[$r]:-$latest}
     if ! grep -qxF "$target" <<<"$tags"; then
-      echo "$r: ERROR --to $target is not a published application release (latest is $latest)"; errors=$((errors + 1)); continue
+      echo "$r: ERROR --to $target is not a published application release (latest is $latest)"; errors=$((errors + 1)); bump ERROR; continue
     fi
     documented=""
     [[ -n $marker ]] && documented=$(jq -r --arg r "$r" '.[$r] // empty' <<<"$marker")
     if [[ -n $documented ]] && ! grep -qxF "$documented" <<<"$tags"; then
       echo "$r: ERROR the marker says $documented, which isn't a published application release (latest is $latest). Fix docs-releases/$a.json."
-      errors=$((errors + 1)); continue
+      errors=$((errors + 1)); bump ERROR; continue
     fi
 
     if [[ -z $documented ]]; then
       prev=$(awk -v t="$target" '$0==t{print p; exit} {p=$0}' <<<"$tags")
       echo "$r: documented NONE -> target $target  NEEDS-BASELINE (the release before $target is ${prev:-none})"
-      [[ $app_status == NEEDS-BASELINE ]] || app_status=NEEDS-BASELINE
+      bump NEEDS-BASELINE
     elif [[ $documented == "$target" ]] || vgt "$documented" "$target"; then
       echo "$r: documented $documented, target $target: up to date"
       clone_state "$r" "$target"
@@ -194,7 +203,7 @@ for a in "${APPS[@]}"; do
     else
       range=$(while read -r t; do vgt "$t" "$documented" && ! vgt "$t" "$target" && echo "$t"; done <<<"$tags" | tr '\n' ' ')
       echo "$r: documented $documented -> target $target  releases: ${range% }"
-      [[ $app_status == NEEDS-BASELINE ]] || app_status=TO-DOCUMENT
+      bump TO-DOCUMENT
     fi
     echo "  releases: https://github.com/$ORG/$r/releases (target: https://github.com/$ORG/$r/releases/tag/$target)"
 

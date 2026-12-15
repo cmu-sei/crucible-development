@@ -51,6 +51,7 @@ const args = process.argv.slice(2);
 if (!args[0]) { console.error('usage: node capture.mjs <spec.json> [--only name1,name2]'); process.exit(2); }
 const spec = JSON.parse(readFileSync(args[0], 'utf8'));
 const onlyIdx = args.indexOf('--only');
+if (onlyIdx >= 0 && !args[onlyIdx + 1]) { console.error('usage: node capture.mjs <spec.json> [--only name1,name2]'); process.exit(2); }
 const only = onlyIdx >= 0 ? new Set(args[onlyIdx + 1].split(',')) : null;
 const base = spec.baseUrl.replace(/\/$/, '');
 const outDir = spec.outDir || path.dirname(path.resolve(args[0]));
@@ -87,7 +88,13 @@ async function login() {
   if (onKeycloak()) throw new Error(`still on the Keycloak login page after logging in: ${page.url()}`);
 }
 
-await login();
+try {
+  await login();
+} catch (e) {
+  console.log(JSON.stringify({ login: false, error: String(e.message).split('\n')[0], url: page.url() }));
+  await browser.close();
+  process.exit(1);
+}
 let failed = 0;
 for (const shot of spec.shots) {
   if (only && !only.has(shot.name)) continue;
@@ -117,7 +124,7 @@ for (const shot of spec.shots) {
     console.log(JSON.stringify({ name: shot.name, ok: true, file, url: page.url() }));
   } catch (e) {
     failed++;
-    await page.screenshot({ path: file.replace(/\.png$/, '.error.png') }).catch(() => {});
+    await page.screenshot({ path: file.replace(/(\.[^./]+)?$/, '.error.png') }).catch(() => {});
     console.log(JSON.stringify({ name: shot.name, ok: false, error: String(e.message).split('\n')[0], url: page.url() }));
   }
 }

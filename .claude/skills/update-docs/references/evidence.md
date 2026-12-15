@@ -37,7 +37,8 @@ Look in all three before deciding a statement has no support.
     seed descriptions aren't.
 
   The docs describe what a UI user meets. Where the API allows more or less than the UI shows,
-  the docs say so when API users would rely on it.
+  the docs say so when API users would rely on it, unless the difference is a `(security)` gap
+  (below).
 - **The conditions a reader will hit.** For each control, step and behavior, look for what
   changes it: when it's hidden or disabled, who or what it applies to, the cases it skips, and
   what happens otherwise (fallbacks, defaults). A statement that leaves out a condition someone
@@ -50,6 +51,8 @@ Look in all three before deciding a statement has no support.
   becomes a question for them, with citations for both sides. A question never replaces the
   verdict on the docs: a statement the code contradicts is wrong, and can also be a question.
   Mark it `(security)` when the gap would let someone past a permission or expose data. Those
-  never go into a public PR.
+  never go into anything public: not the PR body, and not the docs either. Don't write the gap
+  into the guide, not even as "the API also allows ...". Describe what a UI user meets, leave
+  the gap out, and report it privately to the user, who decides what to publish.
 
 Cite evidence as `<Repo>@<tag>:<path>:<line>`.

@@ -12,11 +12,18 @@ against the code, and reviewers will read the PR.
 
 **Inputs**
 
-- Docs worktree: `<path>`, branch `<branch>`, based on `origin/main` at `<base-sha>`. Work only here.
+- Docs worktree: `<path>`, branch `<branch>`. Work only here. Base: `<base-sha>`, the commit
+  the branch forked from `origin/main` (for an existing PR's branch, its merge-base with
+  `origin/main`). Diff against this base, never against a later `origin/main`.
+- Existing PR to update: `<#n, or "none">`. When there is one, this branch is its branch: extend
+  it and refresh its description instead of opening a new PR.
 - Guide: `docs/<app>/index.md`. Marker: `docs-releases/<app>.json`.
 - Releases to document (documented release, then target, with every release in between):
   `<Repo>: <documented> -> <target> (<releases in range>)`, one per line.
 - Local clones (read-only, tags fetched): `<Repo>: <path>`, one per line.
+- Companion repositories, for checking the other layer only (not documented, not in the
+  marker): `<Repo>: <tag>, one per line, or "none">`. When only a UI was released, this is the
+  API release that UI shipped against, so a who-can claim can be checked at both layers.
 - Release notes drafted by create-releases, if any: `<paths or "none">`.
 - Open docs PRs touching this guide: `<#n author: title, or "none">`. List the overlap in the
   PR's Related section, but document every change in the range on this branch anyway.
@@ -100,8 +107,10 @@ You'll work in phases. Stop after phase 1 and report. You'll get a message for e
 
    If `docs-releases/README.md` doesn't exist, copy it from
    `/workspaces/crucible-development/.claude/skills/update-docs/assets/docs-releases-README.md`.
-   Update the marker only when you also change the docs. With nothing to document, leave the
-   marker alone and commit nothing.
+   Update the marker only when this branch has work for the release: a docs change, or a
+   screenshot the release made stale. A release that only made screenshots stale still gets a
+   PR, so they're flagged somewhere a reviewer sees. With neither, leave the marker alone and
+   commit nothing.
 6. **Lint:** `bash lint-docs.sh` in the worktree. Fix every error in a file you changed, by
    changing the content, not the rules. Errors that `origin/main` already has in files you
    didn't touch are pre-existing: list them in your report instead of fixing them.
@@ -141,11 +150,15 @@ already match the code>`.
 4. Otherwise, follow the crucible-pr skill to review the branch and open the PR as a draft.
    Invoke it with the Skill tool, or read `~/.agents/skills/crucible-pr/SKILL.md`. The task
    statement says which releases this documents and that the docs must match the code at
-   those tags. If crucible-pr would have you ask the user something, stop and report the question
-   instead.
+   those tags. With an existing PR to update, use crucible-pr's flow for existing PRs instead:
+   review the new commits, then replace the description with `gh pr edit <n> --repo
+   cmu-sei/crucible --body-file <file>`. Don't open a second PR. If crucible-pr would have you
+   ask the user something, stop and report the question instead.
 5. Report the PR URL, the risk tier, and each review finding with what was done about it.
 
 ## Phase 4: after a recapture (only if you're asked)
+
+This never happens in a dry run: there's no PR to update.
 
 A capturer has committed recaptured screenshots to your branch. Run `git log` to see them. Push,
 then rebuild the body's Screenshots section from

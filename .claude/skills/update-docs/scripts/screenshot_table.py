@@ -21,6 +21,8 @@ relative path, for previewing a run that doesn't push.
 Exit status: 0 (prints nothing when no screenshots changed); 1 when <head> isn't pushed.
 """
 import argparse
+import html
+import os
 import re
 import shutil
 import subprocess
@@ -40,20 +42,28 @@ def stem_key(path: str) -> str:
     return str(p.parent / VERSION.sub("", p.stem))
 
 
+LINK = re.compile(r"!\[([^\]]*)\]\(\s*<?([^)\s>]+)")
+
+
 def reference(commit: str, path: str):
-    """(markdown file, heading, alt text) of the first doc that references the image at commit."""
-    name = Path(path).name
+    """(markdown file, heading, alt text) of the first doc whose image link resolves to path.
+
+    Several guides have images with the same file name, so a link counts only when it resolves,
+    relative to the page that holds it, to this exact path."""
     try:
-        hits = git("grep", "-n", "-F", f"img/{name}", commit, "--", "docs").splitlines()
+        hits = git("grep", "-n", "-F", Path(path).name, commit, "--", "docs").splitlines()
     except subprocess.CalledProcessError:
         return None, None, None
-    if not hits:
-        return None, None, None
-    _, md, line, text = hits[0].split(":", 3)
-    alt = re.search(r"!\[([^\]]*)\]\([^)]*" + re.escape(name), text)
-    lines = git("show", f"{commit}:{md}").splitlines()[: int(line)]
-    heading = next((l.lstrip("#").strip() for l in reversed(lines) if re.match(r"^#{1,6} ", l)), None)
-    return md, heading, alt.group(1) if alt else None
+    for hit in hits:
+        _, md, line, text = hit.split(":", 3)
+        for m in LINK.finditer(text):
+            target = m.group(2).split("#")[0]
+            if os.path.normpath(os.path.join(os.path.dirname(md), target)) != os.path.normpath(path):
+                continue
+            lines = git("show", f"{commit}:{md}").splitlines()[: int(line)]
+            heading = next((l.lstrip("#").strip() for l in reversed(lines) if re.match(r"^#{1,6} ", l)), None)
+            return md, heading, m.group(1)
+    return None, None, None
 
 
 def main() -> int:
@@ -100,7 +110,8 @@ def main() -> int:
     def cell(commit, path, alt, missing):
         if path is None:
             return f"_{missing}_"
-        return f'<img src="{url(commit, path)}" alt="{(alt or Path(path).name).replace(chr(34), "")}">'
+        text = html.escape(alt or Path(path).name, quote=True).replace("|", "&#124;")
+        return f'<img src="{url(commit, path)}" alt="{text}">'
 
     out = []
     for old, new in sorted(pairs, key=lambda p: p[1] or p[0]):
@@ -110,7 +121,7 @@ def main() -> int:
         names = " -> ".join(f"`{Path(p).name}`" for p in (old, new) if p) if old != new else f"`{Path(new).name}`"
         kind = "new" if old is None else "removed" if new is None else "updated"
         where = f"{heading} ({md})" if heading else (md or (new or old))
-        out += [f"#### {where}", "", f"{kind}: {names}" + (f" - {alt}" if alt else ""), "",
+        out += [f"#### {where}", "", f"{kind}: {names}" + (f" - {html.escape(alt)}" if alt else ""), "",
                 "| Before | After |", "| --- | --- |",
                 f"| {cell(base, old, alt_old, 'none: new screenshot')} | {cell(head, new, alt_new, 'removed')} |", ""]
     print("\n".join(out).rstrip())

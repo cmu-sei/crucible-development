@@ -12,6 +12,9 @@ whole guide".
 ```text
 - Releases (documented -> target): <Repo>: <documented> -> <target>, one per line.
 - Local clones, read-only, tags fetched: <Repo>: <path>, one per line.
+- Companion repositories, for checking the other layer only: <Repo>: <tag>, one per line, or
+  "none". They aren't in the range: read them to check a UI claim against its API, or the
+  reverse, never to find changes.
 - Guide: docs/<app>/index.md in the docs worktree <path>.
 
 The code at the target tag is the truth. Read it with `git -C <clone> show <target>:<path>`,
@@ -42,7 +45,11 @@ get a message for phase B.
    controllers, permissions, options classes and `appsettings.json`.
 2. Keep the changes that someone using or running the app would notice: new or changed
    screens, buttons, fields, labels, steps, permissions, settings, and behavior a procedure
-   relies on. Drop dependency bumps, refactors, CI and tests.
+   relies on. Drop refactors, CI, tests, and dependency bumps that only affect the build. Don't
+   drop a bump of a library that renders UI or decides behavior, above all
+   `@cmusei/crucible-common`: compare that library at the two pinned versions
+   (`git -C /mnt/data/crucible/libraries/Crucible.Common.Ui diff <old> <new>`) and keep what users
+   would see.
 3. Report one line per change you kept, with its code evidence (`<Repo>@<tag>:<path>:<line>`),
    then a count of the ones you dropped.
 
@@ -51,8 +58,9 @@ get a message for phase B.
 4. For each change on your list, look at the docs at that commit (`git -C <worktree> show
    <sha>:<path>`), in the whole `docs/` tree and not only the diff. Is the change described
    correctly, whether by the branch's edits or by text that was already right? Only this branch
-   counts: a change that another open docs PR covers is still missing here. A screenshot of a view the change
-   altered should be in the writer's shot list or already updated. Say which, if you know.
+   counts: a change that another open docs PR covers is still missing here. For each view the
+   change altered that the guide shows in a screenshot, report STALE SCREENSHOT unless the
+   branch replaced that image. The orchestrator compares your list with the writer's.
 
 Report only problems, then a one-line count:
 
