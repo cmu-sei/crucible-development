@@ -853,10 +853,41 @@ register_vm() { # register_vm <name> <uuid>
         '.vms |= (if any(.[]; .name == $n) then map(if .name == $n then .registered = $u else . end) else . + [{"name":$n,"registered":$u}] end)'
 }
 
+# The view's Virtual Machines app, made from Player's template and put on the Admin team. Without it Player shows the
+# view with no applications. The template is the one that opens the view's VM list (not its map), preferring one that
+# passes the theme.
+ensure_vm_app() {
+    local tid app
+    if [[ "$VIEW_ID" == dry-run ]]; then
+        api_write POST "$PLAYER_API/api/views/$VIEW_ID/applications"; api_write POST "$PLAYER_API/api/teams/$TEAM_ID/application-instances"
+        return 0
+    fi
+    api GET "$PLAYER_API/api/teams/$TEAM_ID/application-instances"
+    [[ "$API_CODE" == 200 ]] || { bad "could not read team Admin's applications (HTTP $API_CODE)"; return 0; }
+    if jq -e --arg v "$VIEW_ID" 'any(.[]; .url != null and (.url | contains("/views/" + $v)) and (.url | contains("/map") | not))' <<< "$API_BODY" >/dev/null; then
+        ok "team Admin has the Virtual Machines app"; return 0
+    fi
+    api GET "$PLAYER_API/api/application-templates"
+    [[ "$API_CODE" == 200 ]] || { bad "could not read Player's application templates (HTTP $API_CODE)"; return 0; }
+    tid=$(jq -r '[.[] | select(.url != null and (.url | test("/views/\\{viewId\\}([?]|$)")))] | (map(select(.url | contains("{theme}"))) + .)[0].id // empty' <<< "$API_BODY")
+    [[ -n "$tid" ]] || { warn "Player has no application template that opens a view's VMs; add a Virtual Machines app to the view by hand"; return 0; }
+    api GET "$PLAYER_API/api/views/$VIEW_ID/applications"
+    [[ "$API_CODE" == 200 ]] || { bad "could not read the view's applications (HTTP $API_CODE)"; return 0; }
+    app=$(jq -r --arg t "$tid" '[.[] | select(.applicationTemplateId == $t)][0].id // empty' <<< "$API_BODY")
+    if [[ -z "$app" ]]; then
+        api_write POST "$PLAYER_API/api/views/$VIEW_ID/applications" "$(jq -nc --arg t "$tid" '{applicationTemplateId:$t}')"
+        [[ "$API_CODE" =~ ^2 ]] || { bad "could not add the Virtual Machines app to the view (HTTP $API_CODE): ${API_BODY:0:160}"; return 0; }
+        app=$(jq -r '.id // empty' <<< "$API_BODY")
+    fi
+    api_write POST "$PLAYER_API/api/teams/$TEAM_ID/application-instances" "$(jq -nc --arg a "$app" '{applicationId:$a,displayOrder:0}')"
+    [[ "$API_CODE" =~ ^2 ]] || { bad "could not put the Virtual Machines app on team Admin (HTTP $API_CODE): ${API_BODY:0:160}"; return 0; }
+    wrote "added the Virtual Machines app to team Admin"
+}
+
 register_player() {
     printf '\nPlayer\n'
     get_token
-    ensure_view; ensure_team
+    ensure_view; ensure_team; ensure_vm_app
     state_update --arg v "$VIEW_ID" '.viewId=$v'
     local name uuid
     for name in "$NAME_TINYCORE"; do   # the template is not a running VM, so only the ISO VM has a console
