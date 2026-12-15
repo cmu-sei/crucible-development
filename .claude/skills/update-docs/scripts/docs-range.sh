@@ -138,6 +138,12 @@ clone_state() { # clone_state <repo> <tag>: the local clone against a release ta
 }
 rank() { case $1 in UP-TO-DATE) echo 0 ;; TO-DOCUMENT) echo 1 ;; NEEDS-BASELINE) echo 2 ;; *) echo 3 ;; esac; }
 bump() { [[ $(rank "$1") -gt $(rank "$app_status") ]] && app_status=$1; return 0; } # bump <status>: keep the worst
+releases_of() { # releases_of <repo>: "<tag>\t<published_at>" for each application release, oldest version first
+  local out
+  out=$(retry gh api --paginate "repos/$ORG/$1/releases?per_page=100" --jq \
+    '.[] | select(.draft|not) | select(.prerelease|not) | select(.tag_name | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) | "\(.tag_name)\t\(.published_at)"') || return 1
+  sort -V -k1,1 <<<"$out" | sed '/^$/d'
+}
 vgt() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1) == "$1" ]]; } # $1 > $2
 
 errors=0
@@ -163,27 +169,26 @@ for a in "${APPS[@]}"; do
     if ! marker=$(git -C "$DOCS" show "origin/main:docs-releases/$a.json" 2>/dev/null) ||
        ! jq -e 'type == "object" and all(.[]; type == "string" and length > 0)' >/dev/null 2>&1 <<<"$marker"; then
       echo "marker on origin/main: ERROR docs-releases/$a.json isn't a JSON object of release strings. Fix it before documenting $a."
-      errors=$((errors + 1)); echo; continue
+      errors=$((errors + 1)); echo "status: ERROR"; echo; continue
     fi
     unknown=$(jq -r --arg repos "${APP_REPOS[$a]}" '($repos | split(" ")) as $r | keys[] | select(. as $k | $r | index($k) | not)' <<<"$marker")
     if [[ -n $unknown ]]; then
       echo "marker on origin/main: ERROR docs-releases/$a.json has keys that aren't $a repositories: $(tr '\n' ' ' <<<"$unknown")(expected: ${APP_REPOS[$a]}). Fix it before documenting $a."
-      errors=$((errors + 1)); echo; continue
+      errors=$((errors + 1)); echo "status: ERROR"; echo; continue
     fi
     echo "marker on origin/main: $(jq -c . <<<"$marker")"
   elif ! git -C "$DOCS" rev-parse -q --verify origin/main >/dev/null; then
-    echo "marker on origin/main: ERROR no origin/main in $DOCS"; errors=$((errors + 1)); echo; continue
+    echo "marker on origin/main: ERROR no origin/main in $DOCS"; errors=$((errors + 1)); echo "status: ERROR"; echo; continue
   else
     echo "marker on origin/main: MISSING"
   fi
 
-  app_status=UP-TO-DATE
+  app_status=UP-TO-DATE; ref_date=""
   for r in "${repos[@]}"; do
-    if ! tags=$(retry gh api --paginate "repos/$ORG/$r/releases?per_page=100" --jq \
-      '.[] | select(.draft|not) | select(.prerelease|not) | .tag_name | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))'); then
+    if ! rel=$(releases_of "$r"); then
       echo "$r: ERROR reading releases after 3 tries. Rerun: docs-range.sh $r"; errors=$((errors + 1)); bump ERROR; continue
     fi
-    tags=$(sort -V <<<"$tags" | sed '/^$/d')
+    tags=$(cut -f1 <<<"$rel" | sed '/^$/d')
     if [[ -z $tags ]]; then
       if [[ -n ${pin[$r]:-} ]]; then
         echo "$r: ERROR --to ${pin[$r]}, but $r has no published application releases"; errors=$((errors + 1)); bump ERROR
@@ -195,6 +200,8 @@ for a in "${APPS[@]}"; do
     if ! grep -qxF "$target" <<<"$tags"; then
       echo "$r: ERROR --to $target is not a published application release (latest is $latest)"; errors=$((errors + 1)); bump ERROR; continue
     fi
+    tdate=$(awk -F'\t' -v t="$target" '$1==t{print $2}' <<<"$rel")
+    [[ $tdate > $ref_date ]] && ref_date=$tdate
     documented=""
     [[ -n $marker ]] && documented=$(jq -r --arg r "$r" '.[$r] // empty' <<<"$marker")
     if [[ -n $documented ]] && ! grep -qxF "$documented" <<<"$tags"; then
@@ -219,6 +226,22 @@ for a in "${APPS[@]}"; do
 
     clone_state "$r" "$target"
   done
+
+  # Companions: the guide's other repositories, at the release that was current when the newest
+  # target came out. Not documented here; the writer and verifiers read them to check the other
+  # layer (a UI's who-can claims against its API), and a recapture runs them.
+  if [[ -n $ref_date ]]; then
+    for c in ${APP_REPOS[$a]}; do
+      [[ -n ${want[$c]:-} ]] && continue
+      if ! crel=$(releases_of "$c"); then
+        echo "companion $c: ERROR reading releases after 3 tries"; errors=$((errors + 1)); bump ERROR; continue
+      fi
+      ctag=$(awk -F'\t' -v d="$ref_date" '$2 <= d {t=$1} END {print t}' <<<"$crel")
+      if [[ -z $ctag ]]; then echo "companion $c: none (no application release before the target)"; continue; fi
+      echo "companion $c: $ctag (current when the target was published; for checking the other layer, not documented)"
+      clone_state "$c" "$ctag"
+    done
+  fi
 
   open=$(jq -r --arg a "$a" '
     .[] | select(any(.files[]?.path; startswith("docs/\($a)/") or . == "docs-releases/\($a).json"))

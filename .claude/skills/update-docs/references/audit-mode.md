@@ -43,8 +43,8 @@ it goes into the docs.
 
 **1b. Check the app is running.** Call `mcp__aspire__list_resources` and check that the app's API
 and UI resources are `Running` / `Healthy`. If they aren't, ask the user whether to start them
-(with the aspire-orchestration skill; `Launch__AddAllApplications=false` and
-`Launch__Prod__0=<App>` start only this app, in prod UI mode) or to audit from the code alone and
+(with the aspire-orchestration skill, starting only this app in prod UI mode as release mode
+step 8 describes, including its check of the user's `Launch` settings) or to audit from the code alone and
 skip the screenshot audit.
 
 **1c. Pin the docs base.** Create the worktree now, so the guide you read, the plan you write
@@ -124,7 +124,8 @@ Check every `![...](img/...)` reference in the guide.
 2. **Only capture views the release serves.** If the view's templates differ between the clone
    and the tag (`git -C <clone> diff --stat <tag> -- <paths>`), the capture would show
    unreleased UI. Ask the user once whether to check out the tags in the clean clones that need
-   it, as release mode step 8 does (and restore them at the end). Otherwise list those
+   it, as release mode step 8 does: delete each UI's `dist/` and restart its resource after the
+   checkout, and restore the clones at the end. Otherwise list those
    screenshots as stale but not recaptured.
 3. Save a replacement to `/mnt/data/crucible/crucible-docs/plans/img/<same-filename>.png`.
    Match the original's framing: 1920x1080, the same view, the same dialogs or menus open.
@@ -172,7 +173,8 @@ Apply the plan yourself with `Edit`: you have the guide in context, and the plan
 Work through the execution checklist in order and change nothing the plan doesn't. For each
 approved screenshot, copy it from `plans/img/` into `docs/<app>/img/` under the next versioned
 name (`name.png` becomes `name-v2.png`, `name-v2.png` becomes `name-v3.png`), delete the old file,
-and update every reference.
+and update every link that resolves to it: `img/<name>` in `docs/<app>/`, `../<app>/img/<name>`
+elsewhere. Other guides often have their own image with the same name; leave their links alone.
 
 Run `bash lint-docs.sh` in the worktree. Fix errors in files you changed by editing the content.
 Errors `origin/main` already has in other files are pre-existing: report them. Touch `.vale.ini`

@@ -120,13 +120,15 @@ for (const shot of spec.shots) {
     if (onKeycloak()) { await login(); await page.goto(url, { waitUntil: 'domcontentloaded' }); await settle(); }
     if (onKeycloak()) throw new Error('redirected to the Keycloak login page');
     for (const s of shot.steps || []) {
+      const actions = Object.keys(s).filter(k => ['click', 'fill', 'press', 'wait', 'waitMs', 'eval'].includes(k));
+      const extra = Object.keys(s).filter(k => !actions.includes(k) && !(k === 'value' && s.fill));
+      if (actions.length !== 1 || extra.length) throw new Error(`bad step ${JSON.stringify(s)}: use exactly one of click, fill (with value), press, wait, waitMs or eval`);
       if (s.click) await page.locator(s.click).first().click({ timeout: 10000 });
       else if (s.fill) await page.locator(s.fill).first().fill(s.value ?? '', { timeout: 10000 });
       else if (s.press) await page.keyboard.press(s.press);
       else if (s.wait) await page.locator(s.wait).first().waitFor({ timeout: 15000 });
       else if (s.waitMs) await page.waitForTimeout(s.waitMs);
       else if (s.eval) await page.evaluate(s.eval);
-      else throw new Error(`unknown step ${JSON.stringify(s)} (use click, fill, press, wait, waitMs or eval)`);
       await settle();
     }
     for (const h of spec.hide || []) {

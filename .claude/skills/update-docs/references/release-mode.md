@@ -87,11 +87,11 @@ and fix the marker or the `--to` pin for one that names something that isn't a p
 A guide whose status is ERROR isn't up to date; decide nothing about it until the error is gone.
 
 Drop repositories that are up to date, and guides with nothing left. For each guide you keep,
-note its other repositories, the **companions**, and the release of each that was latest when
-the guide's target was published
-(`gh release list -R cmu-sei/<Repo> --exclude-drafts --exclude-pre-releases --json tagName,publishedAt`).
-They aren't documented, but the writer and verifiers read them to check the other layer: a UI
-release's who-can claims also depend on its API. Show the user a short table
+the script also prints its **companions** (`companion <Repo>: <tag>`): the guide's other
+repositories, at the application release that was current when the newest target came out, with
+each clone's state (the script fetches their tags). They aren't documented, but the writer and
+verifiers read them to check the other layer: a UI release's who-can claims also depend on its
+API. Pass them to every agent as printed. Show the user a short table
 of guide, repository, documented release, target, releases in range, and open docs PRs. This
 table is information, not a question.
 
@@ -109,10 +109,16 @@ Ask once, with AskUserQuestion, combining what applies:
   agrees, read the marker on that PR's branch. Add each of its entries as a `--to <Repo>=<tag>`
   pin, unless this run targets a newer release of that repository, and rerun `docs-range.sh`.
   Ranges start from the marker on `origin/main`, so the result covers the draft's releases and
-  the new ones together, and the PR keeps its links to both.
-- **Leftovers from an earlier run** of the same guide. A dry run keeps its worktree, branch and
-  scratch files under `/tmp/update-docs/<app>/`. If that branch has commits that no PR holds,
-  ask whether to delete it. Otherwise remove it without asking.
+  the new ones together, and the PR keeps its links to both. A repository the draft documents
+  but `origin/main` has no marker for comes back NEEDS-BASELINE: take its baseline from the
+  draft body's Range line (`<Repo>: <documented> -> <target>`) without asking again, so the
+  draft's earlier releases stay in scope. Only extend a branch in `cmu-sei/crucible` (check
+  `gh pr view <n> --json headRepositoryOwner`); for a PR from a fork, recommend a new PR instead.
+- **Leftovers from an earlier run** of the same guide. A dry run, or an interrupted run, keeps
+  its worktree, branch and scratch files under `/tmp/update-docs/<app>/`. Check the worktree for
+  uncommitted changes (`git -C <path> status --porcelain`) and the branch for commits that no PR
+  holds. If there's either, ask whether to delete them. If the user keeps the branch, this run
+  uses a new branch name with a `-2` (or next free) suffix. Otherwise remove it without asking.
 
 Other people's open PRs that touch the guide aren't a question. Pass them to the writer, which
 still documents every change in the range on its own branch, even one another PR also covers.
@@ -122,8 +128,9 @@ unmerged would lose it for good. The PR body lists the overlap so the authors ca
 ## 3. Start each guide
 
 Start each guide clean. If `/tmp/update-docs/<app>/` exists, remove its worktree
-(`git -C /mnt/data/crucible/crucible-docs worktree remove --force <path>`) and branch as step 2
-settled, then delete the directory. Stale `questions.md` or `screenshots.md` entries would
+(`git -C /mnt/data/crucible/crucible-docs worktree remove <path>`, adding `--force` only when
+step 2 settled that its uncommitted changes can go) and its branch as step 2 settled, then
+delete the directory. Stale `questions.md` or `screenshots.md` entries would
 otherwise end up in the new PR.
 
 For each guide, create its worktree from the latest `origin/main`, on a new branch that doesn't
@@ -140,7 +147,9 @@ git -C /mnt/data/crucible/crucible-docs worktree add --no-track \
 Keep `/docs/` out of the worktree path. The docs repo's `no-empty-sections` lint rule applies to
 any file whose path contains `/docs/`, so a worktree at `.../<app>/docs` makes it flag
 `README.md` and `CLAUDE.md`. When step 2 chose to update an open release-mode PR, check out that
-PR's branch in the worktree instead (`git worktree add <path> <pr-branch>` after fetching it).
+PR's branch in the worktree instead: `git fetch origin <pr-branch>`, then
+`git worktree add <path> <pr-branch>`. If a local branch of that name already exists and isn't
+the same commit as `origin/<pr-branch>`, ask before using either.
 Then the base for the writer and verifiers is that branch's merge-base with `origin/main`, not
 `origin/main` itself. Pass the PR number to the writer.
 
@@ -177,16 +186,22 @@ For each guide, merge the verifier findings:
   to skip it: document it in the right place, and add a short section if one is needed. Skip a
   gap only when the release didn't change the behavior, or users can't see it.
 - **Stale screenshots** a verifier names that the writer didn't flag go onto the writer's list.
+  If the writer committed nothing, send it back to add them to `screenshots.md`, update the
+  marker, lint, and commit, so there's a branch to open the PR from.
 - **Questions** (code that may be unintended) go to the writer for `questions.md` and the PR's
   "Docs or code?" section. The docs still have to describe what ships, so a QUESTION that also
-  shows the docs are wrong gets fixed like any other finding. Keep `(security)` questions out of
-  the PR and give them to the user in your report.
+  shows the docs are wrong gets fixed like any other finding.
+- **Security gaps.** Everything about a `(security)` gap stays out of the PR: the question, any
+  WRONG or other finding that cites the same code, and any "Not settled" or "Noticed" entry about
+  it. Give them to the user in your report instead. Before the PR opens, read the branch's diff
+  and the whole body, review summary included, for anything that would disclose the gap.
 - Send the rest to the writer with `SendMessage`. It fixes each one or rebuts it with evidence
   from the code at the tag.
 
 Once the fixes are committed, resume each verifier that raised a fixed finding with `SendMessage`
 to confirm the fix. Two rounds at most. Whatever is still disputed goes into the PR's Technical
-details as "Not settled", with both positions, and into your report.
+details as "Not settled", with both positions, and into your report (security gaps into the
+report only).
 
 ## 6. Open the PRs
 
@@ -221,9 +236,10 @@ are pushed, unless the user wants a recapture, which needs them. Keep them for a
 ## 8. Recapture (only when the user asks)
 
 1. **The clones must serve the release.** That means every repository the app runs, not only
-   the ones this run documents: the documented ones at their target tag, the others at their
-   latest release. Run `scripts/docs-range.sh <app>` with the same `--to` pins as step 1, so it
-   checks each documented repository at the release this PR documents and lists the rest too.
+   the ones this run documents: the documented ones at their target tag, the companions at the
+   tag step 1 printed for them, the same releases the verifiers checked. Run
+   `scripts/docs-range.sh <app>` with the same `--to` pins as step 1, so it checks each
+   documented repository at the release this PR documents and each companion at its tag.
    It shows each clone's branch, whether it's clean, and how far it is from the tag. A clone is
    ready only when it's clean and "at <tag>" or "0 files differ". A DIRTY clone serves its
    uncommitted changes, so it isn't ready, even at the tag. Otherwise the app would show
@@ -238,7 +254,12 @@ are pushed, unless the user wants a recapture, which needs them. Keep them for a
    `Launch__Prod__0=Cite`) in the environment of `aspire start`. That leaves the user's
    appsettings alone. Don't use `Launch__<App>=true`: it starts the UI in dev mode (`npm start`),
    which doesn't reinstall packages for the tag's lockfile and may link the user's local
-   Crucible.Common.Ui build (`Launch:LinkCommonUI`).
+   Crucible.Common.Ui build (`Launch:LinkCommonUI`). The AppHost checks the app's own
+   `Launch:<App>` flag first and the `Launch:Dev` list next, both ahead of `Launch:Prod`, and the
+   override replaces only the first `Launch:Prod` entry. So before starting, read `Launch` in
+   `Crucible.AppHost/appsettings.Development.json` and the environment (`Launch__*`). If the app
+   is in `Dev`, its flag is set, or other apps are listed, tell the user and ask how to proceed.
+   After the start, check the UI resource's console log shows `npx serve`, not `npm start`.
 3. **Rebuild every UI you'll capture,** whoever changed its checkout and when: delete its `dist/`
    directory and restart its resource. In the default prod UI mode, Aspire serves the built
    `dist/browser` and doesn't rebuild just because the checkout changed, so a clean clone at

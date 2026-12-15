@@ -52,8 +52,10 @@ Look in all three before deciding a statement has no support.
   users can't reach. Whether the docs or the code should change is the maintainers' call, so it
   becomes a question for them, with citations for both sides. A question never replaces the
   verdict on the docs: a statement the code contradicts is wrong, and can also be a question.
-  Mark it `(security)` when the gap would let someone past a permission or expose data. Those
-  never go into anything public: not the PR body, and not the docs either. Don't write the gap
+  Mark it `(security)` when the gap would let someone past a permission or expose data. Mark
+  every other finding about the same code `(security)` too. None of them go into anything
+  public: not the PR body (findings, "Not settled", "Noticed" or review summary), and not the
+  docs either. Don't write the gap
   into the guide, not even as "the API also allows ...". Describe what a UI user meets, leave
   the gap out, and report it privately to the user, who decides what to publish.
 

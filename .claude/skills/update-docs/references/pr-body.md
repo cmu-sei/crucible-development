@@ -95,5 +95,5 @@ weren't recaptured, still as a list.>
   body is written, push them and regenerate the tables so the After images point at the final
   head.
 - These repos are public: describe security fixes only as the release notes already do, and
-  don't name unfixed issues. A question marked `(security)` goes to the user in the report, never
-  into the PR.
+  don't name unfixed issues. Anything marked `(security)` (a question, a finding, a "Not settled"
+  or "Noticed" entry) goes to the user in the report, never into the PR.

@@ -12,8 +12,8 @@ whole guide".
 ```text
 - Releases (documented -> target): <Repo>: <documented> -> <target>, one per line.
 - Local clones, read-only, tags fetched: <Repo>: <path>, one per line.
-- Companion repositories, for checking the other layer only: <Repo>: <tag>, one per line, or
-  "none". They aren't in the range: read them to check a UI claim against its API, or the
+- Companion repositories, for checking the other layer only: <Repo>: <tag> (<clone path>, tags
+  fetched), one per line, or "none". They aren't in the range: read them to check a UI claim against its API, or the
   reverse, never to find changes.
 - Guide: docs/<app>/index.md in the docs worktree <path>.
 
@@ -48,7 +48,8 @@ get a message for phase B.
    relies on. Drop refactors, CI, tests, and dependency bumps that only affect the build. Don't
    drop a bump of a library that renders UI or decides behavior, above all
    `@cmusei/crucible-common`: compare that library at the two pinned versions
-   (`git -C /mnt/data/crucible/libraries/Crucible.Common.Ui diff <old> <new>`) and keep what users
+   (`git -C /mnt/data/crucible/libraries/Crucible.Common.Ui fetch --tags origin`, then
+   `git -C /mnt/data/crucible/libraries/Crucible.Common.Ui diff <old> <new>`) and keep what users
    would see.
 3. Report one line per change you kept, with its code evidence (`<Repo>@<tag>:<path>:<line>`),
    then a count of the ones you dropped.

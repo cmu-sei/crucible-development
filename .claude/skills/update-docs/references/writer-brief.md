@@ -22,7 +22,7 @@ against the code, and reviewers will read the PR.
   `<Repo>: <documented> -> <target> (<releases in range>)`, one per line.
 - Local clones (read-only, tags fetched): `<Repo>: <path>`, one per line.
 - Companion repositories, for checking the other layer only (not documented, not in the
-  marker): `<Repo>: <tag>, one per line, or "none">`. When only a UI was released, this is the
+  marker): `<Repo>: <tag> (<clone path>, tags fetched), one per line, or "none">`. When only a UI was released, this is the
   API release that UI shipped against, so a who-can claim can be checked at both layers.
 - Release notes drafted by create-releases, if any: `<paths or "none">`.
 - Open docs PRs touching this guide: `<#n author: title, or "none">`. List the overlap in the
@@ -62,7 +62,8 @@ You'll work in phases. Stop after phase 1 and report. You'll get a message for e
      `gh pr view N -R cmu-sei/<Repo> --json title,body`. For Dependabot PRs the title is enough,
      except for a library that renders UI or decides behavior, above all
      `@cmusei/crucible-common`: compare it at the two pinned versions
-     (`git -C /mnt/data/crucible/libraries/Crucible.Common.Ui diff <old> <new>`) and keep what
+     (`git -C /mnt/data/crucible/libraries/Crucible.Common.Ui fetch --tags origin`, then
+     `git -C /mnt/data/crucible/libraries/Crucible.Common.Ui diff <old> <new>`) and keep what
      users would see.
    - The code: UI templates, components and `settings.json` show what users see. API controllers,
      permission checks, options classes and `appsettings.json` show behavior, roles and
@@ -73,7 +74,7 @@ You'll work in phases. Stop after phase 1 and report. You'll get a message for e
    roles, settings, and behavior a procedure depends on. Give each row one disposition:
    - `document`, with where it goes;
    - `already accurate`, where the guide already says the right thing;
-   - `skip`, with the reason (dependency bump, refactor, CI, tests, internal API).
+   - `skip`, with the reason (build-only dependency bump, refactor, CI, tests, internal API).
 3. **Edit the docs.** For each `document` row, make the smallest change that leaves the guide
    true for the release: new procedures for new features, corrected steps, labels, fields and
    permissions for changed ones, and removed text for removed features. Write replacement copy
@@ -148,8 +149,11 @@ already match the code>`.
 2. Write the body as
    `/workspaces/crucible-development/.claude/skills/update-docs/references/pr-body.md` describes,
    with the flagged screenshots from `screenshots.md` and the questions from `questions.md`.
-   Leave entries marked `(security)` out of the body: the repo is public. They go in your report
-   only.
+   Leave everything about a `(security)` gap out of the body and the docs: the question, any
+   finding about the same code, and any "Not settled" or "Noticed" entry about it. The repo is
+   public. They go in your report only. With an existing PR to update, build the Screenshots
+   section from `screenshot_table.py <base> HEAD` for images the branch already replaced, and
+   don't flag those again unless these releases changed the view again.
 3. Dry run: write the body to `/tmp/update-docs/<app>/pr-body.md`, and stop.
 4. Otherwise, follow the crucible-pr skill to review the branch and open the PR as a draft.
    Invoke it with the Skill tool, or read `~/.agents/skills/crucible-pr/SKILL.md`. The task
