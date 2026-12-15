@@ -168,6 +168,13 @@ case $cmd in
     # AWS credentials for Bedrock, mounted inside the fresh home (after it, so the home mount doesn't cover them).
     REAL_HOME=$HOME
     aws=(); [[ -d $HOME/.aws ]] && aws=(--ro-bind "$HOME/.aws" "$home/.aws")
+    # GitHub resolves to nowhere: today's code there (this repo's later commits, other repos' current main)
+    # would show reviewers the fixes. Bedrock and package registries still resolve.
+    hosts=$rd/homes/$id/$name.hosts
+    { cat /etc/hosts; for h in github.com api.github.com codeload.github.com uploads.github.com \
+        raw.githubusercontent.com objects.githubusercontent.com gist.githubusercontent.com; do
+        printf '0.0.0.0 %s\n:: %s\n' "$h" "$h"; done; } >"$hosts"
+    ro+=(--ro-bind "$hosts" /etc/hosts)
     # The Docker socket stays outside: a reviewer has no use for the daemon.
     [[ -S /run/docker.sock ]] && ro+=(--ro-bind /dev/null /run/docker.sock)
     # Only what the CLIs need from the environment: model and Bedrock settings, AWS, CA bundles and locale. No
