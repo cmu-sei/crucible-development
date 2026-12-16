@@ -43,11 +43,17 @@ api_read_conf() {
 }
 
 api_placeholders() {
-    local file value marker pattern='<[^>]+>'
+    local file value line marker pattern='<[^>]+>' commented='^[[:space:]]*#[[:space:]]*[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*=(.*)$'
+    local -a values
     API_PLACEHOLDERS=()
     for file in "$API_CONFIG_ROOT"/templates/*/*.conf.template; do
         api_read_conf "$file"
-        for value in "${API_CONF_VALUES[@]}"; do
+        values=("${API_CONF_VALUES[@]}")
+        # Commented KEY=<marker> examples count too: a user who uncomments one and forgets the value must be caught.
+        while IFS= read -r line || [[ -n $line ]]; do
+            [[ $line =~ $commented ]] && values+=("${BASH_REMATCH[1]}")
+        done < "$file"
+        for value in "${values[@]}"; do
             while [[ $value =~ $pattern ]]; do
                 marker=${BASH_REMATCH[0]}
                 API_PLACEHOLDERS["$marker"]=1

@@ -93,7 +93,7 @@ Each profile runs a different subset of services depending on what you're workin
 - **Default** - Launches most services (resource-intensive)
 - **Player**, **Blueprint**, **Caster**, **Steamfitter**, etc. - Focused on a single application
 - **RangerAI** - Runs Chronicle (UI on port 4320, API on 5285) and Mission Control (UI on 4330, API on 5280). Rebuild an existing dev container for the .NET 11 SDK and Aspire 17.
-- **RangerAI + Keycloak** - Sign in to either UI through the `crucible` realm. Use `admin` / `admin` for Mission Control administration. Mission Control publishes to Chronicle with its own service account. Both profiles use each app’s default SQLite database and start the shared PostgreSQL and Keycloak resources.
+- **RangerAI + Keycloak** - Sign in to either UI through the `crucible` realm. Use `admin` / `admin` for Mission Control administration. Mission Control publishes to Chronicle with its own service account. Both profiles use each app’s default SQLite database and start the shared PostgreSQL and Keycloak resources. Both also run [GraySpace](https://github.com/cmu-sei/grayspace) in its simulated mode, which needs no Proxmox (UI on port 3000, API on 8010, Prometheus on 9090, simulated router metrics on 9342). GraySpace has its own sign-in in both profiles: `admin`, `builder` or `user`, with the password `grayspace-dev`.
 - **Exercise**, **TTX** - Multi-app profiles for specific workflows
 - **Moodle**, **Moodle Debug** - Moodle development, with **Moodle Debug** also attaching the PHP Xdebug listener
 - **All Apps (Stopped)** - Registers all applications and leaves unselected apps stopped. Choose Angular dev or static hosting with `DefaultUiMode`.
@@ -240,11 +240,32 @@ Once the container is running with valid Bedrock credentials, run `codex` in the
 
 ## Agent PRs and Reviews
 
-When you ask Claude Code or Codex to open a PR, it has the change reviewed independently first, then opens the PR with a release-notes description and a `risk:low`, `risk:medium` or `risk:high` label. You can also ask an agent for a review on its own, of a branch, your uncommitted changes, or anyone's PR.
+When you ask Claude Code or Codex to open a PR, it has the change reviewed independently first, then opens the PR with a release-notes description and a `risk:low`, `risk:medium` or `risk:high` label. A high-risk PR also gets a `risk-reason:` label saying why: `auth`, `data` (migrations and other irreversible data changes), `realm` (Keycloak), or `score` when the category ratings alone made it high. You can also ask an agent for a review on its own, of a branch, your uncommitted changes, or anyone's PR.
 
 Agents can't open a PR that skipped the review. To open one anyway, run `gh pr create` yourself in a terminal.
 
+Each review runs in its own session, so it isn't anchored on the author's reasoning, and Medium and High also get a reviewer from the other vendor's model:
+
+```mermaid
+flowchart LR
+    ask["Ask for a PR"] --> prep["Build, test,<br/>simplify"] --> risk{"Risk"}
+    risk -->|Low| low["Claude high"]
+    risk -->|Medium| med["Claude high<br/>+ Codex"]
+    risk -->|High| high["Claude xhigh<br/>+ Codex"]
+    low & med & high --> fix["Fix or decline;<br/>re-check test changes,<br/>and at Medium/High<br/>all but minor fixes"] --> gate{"Gate"}
+    gate -->|done| pr["Draft PR<br/>+ risk label"]
+    gate -->|missing| blocked["Blocked"]
+```
+
+The Claude reviewer runs `/code-review` at the level shown. Reviewers check the change against the task, and look beyond the diff for context: whether the change still works with other code that uses what changed, existing safeguards, environment assumptions, failure modes, and existing deployments. Findings stay about what the change does, not problems elsewhere in the app. They also check that no existing test was weakened, skipped or deleted to hide a defect, and that new tests can fail. The PR description lists the existing tests the branch changed (the first 50, with a count of the rest).
+
+Before fixing findings, the agent prints its plan for each one. It asks you first about any fix that would add a new mechanism, change files the branch hadn't touched, or change how the code behaved before the branch.
+
+To re-review an existing PR that isn't from a fork, give the agent its number or URL. It reviews the PR's own base and head on a temporary branch, and updates the Risk & Review section and label only if you ask.
+
 The details live in the skills in [`.devcontainer/skills`](.devcontainer/skills): `crucible-pr`, `crucible-review` and `crucible-merge-risk`.
+
+To improve the reviewers, ask an agent to look back at recent PRs (30 days by default) with the `improve-crucible-prs` skill. It finds defects that people caught after a PR opened, proposes one reviewer change aimed at the most common kind, and replays past PRs through the reviewers before and after the change. Each replay runs in a sandbox that holds only the PR as it was first reviewed, and grading is blind. It reports whether the change caught more without adding noise, and leaves applying it to you.
 
 ## Playwright Testing
 
@@ -1394,4 +1415,4 @@ Three Proxmox groups are created with role-based permissions:
 
 ## Devcontainer CI
 
-A GitHub Actions workflow (`.github/workflows/devcontainer-ci.yml`) builds the dev container on every pull request and on pushes to `main` (amd64 and arm64) using the [`devcontainers/ci`](https://github.com/devcontainers/ci) action, then runs `.devcontainer/ci-verify-tools.sh` inside it to confirm the core developer tools are installed. Repo cloning is skipped in CI via `CRUCIBLE_CI_SKIP_CLONE=1`. Builds on `main` are cached to GHCR so PR runs are faster.
+A GitHub Actions workflow (`.github/workflows/devcontainer-ci.yml`) builds the dev container on every pull request and on pushes to `main` (amd64 and arm64) using the [`devcontainers/ci`](https://github.com/devcontainers/ci) action, then runs `.devcontainer/ci-verify-tools.sh` inside it to confirm the core developer tools are installed and the docker-in-docker daemon starts and runs a container with a published port. Repo cloning is skipped in CI via `CRUCIBLE_CI_SKIP_CLONE=1`. Builds on `main` are cached to GHCR so PR runs are faster.

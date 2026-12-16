@@ -95,6 +95,9 @@ minikube/crucible/files/*.crt
 # Local repository configurations (private/internal/personal repos, local overrides)
 scripts/repos.local.json
 
+# What setup-crucible-sddc.sh created in each SDDC sandbox (its clean/reset deletes only these)
+scripts/sddc/
+
 # Auto-generated xdebug filter (includes repos.local.json plugins)
 Crucible.AppHost/resources/moodle/xdebug_filter.php
 

@@ -4,7 +4,7 @@
 
 scripts/sync-repos.sh --pull
 
-# The crucible-pr, crucible-review and crucible-merge-risk skills, installed for every session
+# The skills in .devcontainer/skills (crucible-pr, crucible-review, ...), installed for every session
 # whatever directory it starts in. The PR gate hooks in /etc call scripts through these links.
 for dir in "$HOME/.agents/skills" "$HOME/.claude/skills"; do
   mkdir -p "$dir"

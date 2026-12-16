@@ -57,7 +57,7 @@ invoke() {
         fi
         session_args=(--resume "$sid")
         prompt="$out/to-schema.md"
-        printf 'Return every finding from your review above in the provided JSON schema, one entry per finding, keeping your wording. Give each an id (F1, F2, ...), a severity (blocker, major, minor, nit), a category, and the fix in suggestion. Include anything you mentioned as optional, a follow-up or a nice-to-have, as a minor or nit finding. Put a one-sentence overall verdict in summary.\n' >"$prompt"
+        printf 'Return every finding from your review above in the provided JSON schema, one entry per finding, keeping your wording. Give each an id (F1, F2, ...), a severity (blocker, major, minor, nit), a category, and the fix in suggestion. Include anything you mentioned as optional, a follow-up or a nice-to-have, as a minor or nit finding. A defect hidden by a weakened, skipped or deleted test is at least major. Put a one-sentence overall verdict in summary.\n' >"$prompt"
       fi
       if [[ $rc -eq 0 ]]; then
         (cd "$repo" && claude -p "${session_args[@]}" --model "$model" --effort "$effort" \
@@ -118,12 +118,16 @@ case $cmd in
 
     if [[ $cli == claude && $lens == review && $range != uncommitted ]]; then
       # Claude Code's built-in /code-review finds more than a single pass with the review lens.
-      printf '/code-review %s %s\n' "$effort" "$range" >"$out/prompt.md"
+      # Without --max-findings it caps its findings (15 at xhigh) and drops the rest before we see them.
+      printf '/code-review %s --max-findings all %s\n' "$effort" "$range" >"$out/prompt.md"
       { printf '## The task this change is for\n\n'; cat "$task"; printf '\n\n'
         cat "$SKILL_DIR/references/lenses/code-review-context.md"
+        printf '\n'; cat "$SKILL_DIR/references/review-checks.md"
         printf '\n## Rules\n\n- Don'\''t modify files, commit, push, or open a browser.\n'; } >"$out/context.md"
     else {
       sed "s|{{MERGE_RISK_SKILL}}|$SKILL_DIR/../crucible-merge-risk/SKILL.md|g" "$lens_file"
+      # The review lens shares its Look beyond the diff and Test changes rules with /code-review's context.
+      if [[ $lens == review ]]; then printf '\n'; cat "$SKILL_DIR/references/review-checks.md"; fi
       printf '\n## The change\n\nRepository: `%s`\n\nReview %s. Read the surrounding code as needed.\n' "$repo" "$scope"
       printf '\n## The task\n\n'; cat "$task"
       printf '\n\n## Rules\n\n- Don'\''t modify files, commit, push, or open a browser.\n- Return your result as JSON matching the provided schema.\n'

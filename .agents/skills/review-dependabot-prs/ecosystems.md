@@ -23,7 +23,11 @@ packages**, **Check against the repo**, **How to verify**.
   `git -C <clone> merge-tree --write-tree <head-A> <head-B>` for each pair of PRs that touch the
   same manifest or lockfile. For each conflict, merge the PR that changes more dependencies (a
   grouped PR before a single bump) and defer the other until it's rebased. Conflicts that only
-  appear after several merges show up at apply time, as merges that fail.
+  appear after several merges show up in npm's batch check, and otherwise at apply time as merges
+  that fail. `merge-tree` only finds
+  text conflicts. A lockfile can merge cleanly and still be broken, because each PR resolved its
+  lockfile against its own base. Check the combined result as your ecosystem section says (npm:
+  **Check the batch**).
 - **A PR with an "Add missing document markings" commit** was pushed to by the shared header
   action (`cmu-sei/Crucible-Github-Actions` `actions/header`), which adds license headers to files
   that lack them. Dependabot then treats the PR as edited by someone else and refuses
@@ -69,6 +73,37 @@ by the `workflow_dispatch` `client.yml`, so no PR check exercises an `nswag` bum
 client on the PR head as `client.yml` does. Local check: in a worktree of the PR head, `npm ci`, then `npm test -- --watch=false`. The
 `test` builder in `angular.json` decides Karma or Vitest; Karma needs `CHROME_BIN` pointed at a
 Playwright Chromium under `~/.cache/ms-playwright`.
+
+**Check the batch.** Do this before writing `merge` lines when they include two or more PRs that
+change a `package-lock.json`, or any such PR whose head is behind the base. In that case no PR's CI
+ran on what will land.
+1. Make a worktree of the current base, not of a local branch:
+   `git -C <clone> fetch origin <base> && git -C <clone> worktree add --detach /tmp/<repo>-batch FETCH_HEAD`.
+2. Fetch each of those PRs' `pull/N/head` and merge it in plan order with
+   `git merge --no-edit FETCH_HEAD`. If a merge stops on a text conflict, run `git merge --abort`
+   and defer that PR ("rebase after the batch merges").
+3. In the folder that holds the lockfile, run `npm ci` and the repo's build. `npm ci` is the
+   check that matters. `npm ls --package-lock-only` doesn't catch a lockfile that's missing an
+   entry.
+
+If `npm ci` fails, run it on the base as well (reset the worktree as below).
+- **The base fails too:** the batch is still unchecked. Don't write the `merge` lines for these
+  PRs. A network or engines error is something to fix and then rerun. A `Missing:` error means
+  the base's own lockfile is broken: report it, because it needs its own fix PR first.
+- **Only the merged tree fails,** for example with `Missing: <pkg>@<version> from lock file`: the
+  merged lockfile is inconsistent. Work out the cause in the worktree before removing it:
+  - Defer the PR that causes it. That's the one whose lockfile lacks the named entry when compared
+    with the current base, usually because its head is stale. It isn't the PR that bumps that
+    package on purpose. If no single PR is to blame, reset the worktree to the base
+    (`git reset --hard FETCH_HEAD` after fetching the base again) and redo the merges one at a time
+    with `npm ci` after each. Defer the first PR after which it fails.
+  - Check the remaining `merge` lines again, from step 1.
+  - At apply time, comment `@dependabot rebase` on the deferred PR once the rest have merged, or
+    right away if no other PR is merging. If Dependabot refuses it, use `@dependabot recreate` (see
+    "All ecosystems").
+
+When you're done, and before any re-check from step 1, remove the worktree:
+`git -C <clone> worktree remove --force /tmp/<repo>-batch`.
 
 ## NuGet (.NET APIs, crucible-common-dotnet)
 
