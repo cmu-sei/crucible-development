@@ -157,6 +157,10 @@ fixture
 printf 'abc\nvc.test\ndev@sddc.test\nfake-password\n\nDC/Cl/MyPool\n' | SDDC_CONSOLE_HOST=proxy.test guided sddc --profile lab > "$log" 2>&1 || fail "sddc setup failed: $(cat "$log")"
 printf 'abc\nkeep\n' | SDDC_CONSOLE_HOST=proxy.test guided sddc --profile lab > "$log" 2>&1 || fail "sddc keep failed: $(cat "$log")"
 equal "$(conf_value "$config/local/lab/topomojo.conf" Pod__PoolPath)" DC/Cl/MyPool 'keep replaced the profile pool with the default'
+# a key in other casing with spaces around = is one the AppHost reads, so keep honors it too
+sed -i 's|^Pod__PoolPath=.*|pod__poolpath = DC/Cl/DevPool|' "$config/local/lab/topomojo.conf"
+printf 'abc\nkeep\n' | SDDC_CONSOLE_HOST=proxy.test guided sddc --profile lab > "$log" 2>&1 || fail "sddc keep (lowercase key) failed: $(cat "$log")"
+grep -qi '^ *pod__poolpath *= *DC/Cl/DevPool$' "$config/local/lab/topomojo.conf" || fail "keep replaced a lowercase pool key: $(cat "$config/local/lab/topomojo.conf")"
 printf 'abc\nregenerate\nvc.test\ndev@sddc.test\nfake-password\n\n\n' |
     SDDC_CONSOLE_HOST='proxy.test/x' guided sddc --profile lab > "$log" 2>&1 && fail 'a regenerate with a bad console proxy succeeded'
 if jq -e '.launch.ApiConfig.Profile == "lab" and .launch.ApiConfig.Enabled == true' "$app/appsettings.Development.json" >/dev/null 2>&1; then fail "a failed regenerate left the profile loaded: $(cat "$app/appsettings.Development.json")"; fi

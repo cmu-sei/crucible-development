@@ -319,7 +319,11 @@ api_configure_sddc() {
     # the pool typed now, else SDDC_POOL, else the one a kept profile already has, else the default
     pool=${API_LAST_POOL:-${SDDC_POOL:-}}
     if [[ -z $pool ]]; then
-        pool=$(sed -n 's/^Pod__PoolPath=//p' "$API_CONFIG_ROOT/local/$profile/topomojo.conf" 2>/dev/null | tail -1)
+        # the same parser the AppHost's reader matches: keys are case-insensitive and may have spaces around =
+        if [[ -f $API_CONFIG_ROOT/local/$profile/topomojo.conf ]]; then
+            api_read_conf "$API_CONFIG_ROOT/local/$profile/topomojo.conf"
+            pool=${API_CONF_VALUES[pod__poolpath]-}
+        fi
         [[ -n $pool && $pool != *'<'* ]] || pool=$default
     fi
     if ! SDDC_DEV_ID=$id SDDC_POOL=$pool bash "$API_SCRIPT_DIR/setup-crucible-sddc.sh" profile "$profile"; then

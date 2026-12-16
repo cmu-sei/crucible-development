@@ -640,8 +640,9 @@ host_proxy() {
     fi
     # .NET's socks5 already hands host names to the proxy, and it ignores a socks5h:// HTTPS_PROXY, so socks5h becomes socks5
     [[ "$p" == socks5h://* ]] && { p="socks5://${p#socks5h://}"; printf '  note  writing the proxy as %s: .NET reads socks5, which resolves names on the far side like socks5h\n' "$p"; }
-    [[ -z "$p" || "$p" =~ ^(socks5|socks4a?|http)://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}/?$ ]] ||
-        die "the host proxy must be scheme://host:port with socks5, socks4, socks4a or http (what .NET reads), got '$p'"
+    # govc and player-vm-api both use it, and socks5 and http are the schemes both read (Go has no socks4)
+    [[ -z "$p" || "$p" =~ ^(socks5|http)://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}/?$ ]] ||
+        die "the host proxy must be socks5://host:port or http://host:port (what both govc and .NET read), got '$p'"
     [[ $asked -eq 0 || -n "$p" ]] || printf '  none  no host proxy; set SDDC_HOST_PROXY later if the ESXi hosts are not reachable from here\n'
     HOST_PROXY=$p
 }

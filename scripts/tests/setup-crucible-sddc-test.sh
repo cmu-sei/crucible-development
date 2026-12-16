@@ -696,13 +696,15 @@ grep -qxF HTTPS_PROXY=socks5://gw2.example:1080 "$PROFILE/player-vm-api.conf" &&
 out=$(run 'cmd_profile') || fail "profile with the proxy only in the profile failed: $out"
 grep -qxF HTTPS_PROXY=socks5://gw2.example:1080 "$PROFILE/player-vm-api.conf" || fail "profile dropped the profile's proxy when SDDC_HOST_PROXY is unset"
 out=$(SDDC_HOST_PROXY='gw.example:1080' run 'cmd_profile; echo DONE') || true
-[[ "$out" != *DONE* && "$out" == *"scheme://host:port"* ]] || fail "profile took a host proxy without a scheme: $out"
+[[ "$out" != *DONE* && "$out" == *"socks5://host:port or http://host:port"* ]] || fail "profile took a host proxy without a scheme: $out"
 out=$(SDDC_HOST_PROXY='' run 'cmd_profile') || fail "profile clearing the host proxy failed: $out"
 grep -qx 'HTTPS_PROXY=' "$PROFILE/player-vm-api.conf" || fail "SDDC_HOST_PROXY='' did not clear the saved proxy: $(cat "$PROFILE/player-vm-api.conf")"
 out=$(SDDC_HOST_PROXY=socks5h://gw3.example:1080 run 'cmd_profile') || fail "profile with a socks5h proxy failed: $out"
 grep -qxF HTTPS_PROXY=socks5://gw3.example:1080 "$PROFILE/player-vm-api.conf" || fail "a socks5h proxy was not written as socks5, which .NET reads: $(cat "$PROFILE/player-vm-api.conf")"
 out=$(SDDC_HOST_PROXY=https://gw.example:443 run 'cmd_profile; echo DONE') || true
 [[ "$out" != *DONE* ]] || fail "profile took an https:// proxy, which .NET does not read: $out"
+out=$(SDDC_HOST_PROXY=socks4a://gw.example:1080 run 'cmd_profile; echo DONE') || true
+[[ "$out" != *DONE* ]] || fail "profile took a socks4a:// proxy, which govc does not read: $out"
 profile_files
 out=$(SDDC_CONSOLE_HOST=proxy.example run 'cmd_profile') || fail "profile without a host proxy failed: $out"
 grep -q PROXY "$PROFILE/player-vm-api.conf" && fail "profile wrote a proxy no one gave: $(cat "$PROFILE/player-vm-api.conf")"

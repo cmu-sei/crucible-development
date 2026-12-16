@@ -175,7 +175,8 @@ Player VM API sends guest file transfers, such as task scripts and their output,
 to the ESXi host that runs the VM. On an SDDC those hosts are on a private network, so
 from a laptop they can only be reached through a proxy, such as a SOCKS tunnel. The
 profile command asks for that proxy (blank for none), or takes it from `SDDC_HOST_PROXY`,
-for example `socks5://host.docker.internal:1080`. It writes `HTTPS_PROXY`, plus
+for example `socks5://host.docker.internal:1080`. Use `socks5://` or `http://`, the schemes
+both govc and Player VM API read. It writes `HTTPS_PROXY`, plus
 `NO_PROXY=localhost,127.0.0.1` when `NO_PROXY` isn't set, into `player-vm-api.conf`.
 Add any other host Player VM API must reach directly, such as a Proxmox host, to
 `NO_PROXY`. Preflight checks that every ESXi host in the sandbox cluster answers on 443.
