@@ -1,13 +1,14 @@
 ---
 name: create-releases
-description: Use when the user invokes `/create-releases` or asks to release, tag or publish new versions of Crucible APIs or UIs, or to update helm-charts after a release.
+description: Use when the user invokes `/create-releases` or asks to release, tag or publish new versions of Crucible APIs or UIs, or to update helm-charts after a release. Can also open docs PRs for the published releases.
 argument-hint: "[--dry-run] <all | project | project.api | project.ui>..."
 ---
 
 # create-releases
 
 Release Crucible applications from `main`: one GitHub release per repository that has changed
-since its last release, followed by one helm-charts PR that carries every chart change.
+since its last release, followed by one helm-charts PR that carries every chart change and, if
+the user wants them, one docs PR per app guide (step 9).
 
 **Arguments** (`$ARGUMENTS`, at least one target; case-insensitive; any mix):
 
@@ -162,7 +163,15 @@ default needs a decision). Then ask once with AskUserQuestion: publish all of th
 (the user names which), or stop. Publish only what the user confirms, and leave the notes files in
 place for anything they hold back.
 
-With `--dry-run`, show the table, list the chart changes step 8 would make, and stop there.
+In the same AskUserQuestion call, ask a second question: whether to also open docs PRs for the
+releases (step 9). Offer two answers: yes, for every app guide whose repositories get a release,
+or no. Docs are often left out of release work and are hard to catch up later, so recommend yes,
+unless every release is one that changes nothing users see (CI or test changes, or dependency
+bumps that only affect the build). A bump of `@cmusei/crucible-common` or another library that
+renders UI does change what users see: its top bar, theme, dialogs and landing page.
+
+With `--dry-run`, show the table, list the chart changes step 8 would make and the app guides
+step 9 would document, and stop there.
 
 ### 7. Publish
 
@@ -223,7 +232,26 @@ so the bot opened a PR, and zero values that earlier bot PRs already put on `mai
 
 With `--dry-run`, step 6 lists the chart changes this PR would make instead.
 
-### 9. Report
+### 9. Open the docs PRs
+
+Only if the user said yes in step 6. Read the update-docs skill's
+`references/release-mode.md` (in `update-docs/`, next to this skill's own directory) and follow it, with
+one `--to <Repo>=<version>` for each release you published and nothing else as targets. Releases
+the user held back aren't documented.
+
+- Run it in this session: it asks its own questions before any subagent starts, and the writers
+  and verifiers it spawns run in the background. You can start it right after the last release
+  in step 7, so the writers work while you open the helm-charts PR.
+- For a repository with no docs marker yet, the baseline it recommends is the release before the
+  one you published. That's the survey's "last release", so the docs PR covers exactly this
+  release.
+- Pass each release's notes file to its guide's writer as a hint. The writers still check every
+  claim against the code at the tag.
+- The docs PRs don't recapture screenshots. They flag the ones the releases probably made stale,
+  and release mode ends by asking whether to recapture them. That needs Aspire running the
+  release tags, so the answer is often "later".
+
+### 10. Report
 
 End with:
 - a table of each repository with its new version and release link, plus any repository skipped
@@ -231,7 +259,9 @@ End with:
 - what needs a decision or follow-up: unmerged companion PRs, client packages not republished,
   earlier notes to update, chart values whose default changed;
 - the helm-charts PR link, any bot PRs it replaced, published chart versions that carry wrong values
-  and whether they need an upgrade, who was asked to review, and anything still running.
+  and whether they need an upgrade, who was asked to review, and anything still running;
+- the docs PRs from step 9, from release mode's report: each PR with the releases it documents,
+  guides with nothing to document, and the screenshots flagged for recapture.
 
 ## Tooling pitfalls
 
