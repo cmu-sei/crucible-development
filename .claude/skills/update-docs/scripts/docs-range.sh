@@ -68,9 +68,9 @@ declare -A CLONE=(
   [TopoMojo]=topomojo/topomojo [topomojo-ui]=topomojo/topomojo-ui
   [Gameboard]=gameboard/gameboard [gameboard-ui]=gameboard/gameboard-ui
 )
-declare -A REPO_APP=() REPO_BY_LC=()
+declare -A REPO_BY_LC=()
 for a in "${APPS[@]}"; do
-  for r in ${APP_REPOS[$a]}; do REPO_APP[$r]=$a; REPO_BY_LC[${r,,}]=$r; done
+  for r in ${APP_REPOS[$a]}; do REPO_BY_LC[${r,,}]=$r; done
 done
 
 usage() { echo "usage: docs-range.sh [--to <Repo>=<tag>]... [all|<app>|<project>.api|<project>.ui|<Repo>]..." >&2; exit 2; }

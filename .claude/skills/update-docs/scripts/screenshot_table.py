@@ -83,13 +83,13 @@ def main() -> int:
         return 1
 
     added, deleted, pairs = {}, {}, []
-    for row in git("diff", "--name-status", "-M50%", base, head, "--", "docs").splitlines():
+    # No rename detection: two screenshots of similar views can look alike to git, so a deleted
+    # image could pair with an unrelated new one. Replacements pair by their versioned name.
+    for row in git("diff", "--name-status", "--no-renames", base, head, "--", "docs").splitlines():
         status, *paths = row.split("\t")
         if not all(IMG.match(p) for p in paths):
             continue
-        if status.startswith("R"):
-            pairs.append((paths[0], paths[1]))
-        elif status == "M":
+        if status == "M":
             pairs.append((paths[0], paths[0]))
         elif status == "A":
             added[stem_key(paths[0])] = paths[0]

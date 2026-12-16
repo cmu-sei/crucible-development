@@ -253,10 +253,12 @@ are pushed, unless the user wants a recapture, which needs them. Keep them for a
 1. **The clones must serve the release.** That means every repository the app runs, not only
    the ones this run documents: the documented ones at their target tag, the companions at the
    tag step 1 printed for them, the same releases the verifiers checked. Rerun
-   `scripts/docs-range.sh` with exactly step 1's targets and `--to` pins (not `<app>`, which
-   would turn the companions into targets at their latest release). It prints the same
-   companions, so it checks each documented repository at the release this PR documents and
-   each companion at its tag.
+   `scripts/docs-range.sh` with exactly step 1's targets (not `<app>`, which would turn the
+   companions into targets at their latest release), and pin each documented repository to the
+   target step 1 resolved for it with `--to <Repo>=<target>`, even where step 1 had no pin, so
+   a release published since then can't change the targets or the companions. It prints the
+   same companions, so it checks each documented repository at the release this PR documents
+   and each companion at its tag.
    It shows each clone's branch, whether it's clean, and how far it is from the tag. A clone is
    ready only when it's clean and "at <tag>" or "0 files differ". A DIRTY clone serves its
    uncommitted changes, so it isn't ready, even at the tag. Otherwise the app would show
