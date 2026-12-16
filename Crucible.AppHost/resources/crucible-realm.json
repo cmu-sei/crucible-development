@@ -40,6 +40,13 @@
         "composite": false,
         "clientRole": false,
         "containerId": "fcd98ec3-93e0-416c-aa5c-e41e7b8c6b02"
+      },
+      {
+        "name": "Integration",
+        "description": "Services that call other Crucible apps as themselves, such as Mission Control publishing to Chronicle.",
+        "composite": false,
+        "clientRole": false,
+        "containerId": "fcd98ec3-93e0-416c-aa5c-e41e7b8c6b02"
       }
     ]
   },
@@ -1718,7 +1725,7 @@
       "frontchannelLogout": true
     },
     {
-      "clientId": "scenario-builder.ui",
+      "clientId": "mission-control.ui",
       "rootUrl": "http://localhost:4330",
       "adminUrl": "http://localhost:4330",
       "redirectUris": ["http://localhost:4330/*"],
@@ -1737,7 +1744,7 @@
       },
       "defaultClientScopes": [
         "web-origins",
-        "scenario-builder",
+        "mission-control",
         "acr",
         "profile",
         "roles",
@@ -1754,7 +1761,7 @@
       "frontchannelLogout": true
     },
     {
-      "clientId": "scenario-builder.api",
+      "clientId": "mission-control.api",
       "rootUrl": "http://localhost:5280",
       "adminUrl": "http://localhost:5280",
       "redirectUris": ["http://localhost:5280/*"],
@@ -1772,7 +1779,7 @@
       },
       "defaultClientScopes": [
         "web-origins",
-        "scenario-builder",
+        "mission-control",
         "acr",
         "profile",
         "roles",
@@ -1789,9 +1796,9 @@
       "frontchannelLogout": true
     },
     {
-      "clientId": "scenario-builder.service",
-      "name": "Scenario Builder (service)",
-      "description": "Scenario Builder's API calling Chronicle as itself, with client credentials.",
+      "clientId": "mission-control.service",
+      "name": "Mission Control (service)",
+      "description": "Mission Control's API calling Chronicle as itself, with client credentials.",
       "enabled": true,
       "clientAuthenticatorType": "client-secret",
       "secret": "f1d58ac0e58a3ab290d22ecd064a54dd",
@@ -2187,7 +2194,7 @@
       ]
     },
     {
-      "name": "scenario-builder",
+      "name": "mission-control",
       "description": "",
       "protocol": "openid-connect",
       "attributes": {
@@ -2198,14 +2205,14 @@
       },
       "protocolMappers": [
         {
-          "name": "scenario-builder",
+          "name": "mission-control",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-audience-mapper",
           "consentRequired": false,
           "config": {
             "id.token.claim": "false",
             "access.token.claim": "true",
-            "included.custom.audience": "scenario-builder"
+            "included.custom.audience": "mission-control"
           }
         }
       ]
@@ -2364,6 +2371,13 @@
       "clientRoles": {
         "realm-management": ["view-users"]
       }
+    },
+    {
+      "username": "service-account-mission-control.service",
+      "enabled": true,
+      "emailVerified": false,
+      "serviceAccountClientId": "mission-control.service",
+      "realmRoles": ["Integration"]
     },
     {
       "id": "f7401957-4717-43ea-95a0-e05393252b17",
