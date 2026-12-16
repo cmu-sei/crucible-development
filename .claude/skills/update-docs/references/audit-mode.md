@@ -121,9 +121,11 @@ Check every `![...](img/...)` reference in the guide.
 1. For each one, open the matching view, view the existing image with `Read`, and take a fresh
    `mcp__playwright-test__browser_take_screenshot`. It's stale if elements in it no longer exist,
    new ones are missing from it, labels or wording differ, or the layout or branding changed.
-2. **Only capture views the release serves.** If the view's templates differ between the clone
-   and the tag (`git -C <clone> diff --stat <tag> -- <paths>`), the capture would show
-   unreleased UI. Ask the user once whether to check out the tags in the clean clones that need
+2. **Only capture views the release serves.** That takes every clone the app runs to be clean
+   and at its tag, or with 0 files differing from it (step 1a's clone lines), as release mode
+   step 8 requires. A view's templates matching the tag isn't enough: its component code, the
+   shared UI library and the API also decide what it shows. Otherwise the capture may show
+   unreleased behavior. Ask the user once whether to check out the tags in the clean clones that need
    it, as release mode step 8 does: delete each UI's `dist/` and restart its resource after the
    checkout, and restore the clones at the end. Otherwise list those
    screenshots as stale but not recaptured.

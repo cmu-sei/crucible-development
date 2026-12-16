@@ -292,9 +292,13 @@ are pushed, unless the user wants a recapture, which needs them. Keep them for a
    versioned names, and commits.
 5. Spawn an **accuracy verifier** with the scope "screenshots only" for the images it committed.
    Send problems back to the capturer.
-6. Tell the writer to push and refresh the PR body: the Screenshots section becomes before/after
-   tables from `scripts/screenshot_table.py`, keeping any flagged screenshots that weren't
-   recaptured. It updates the body with `gh pr edit`.
+6. Check the capturer's commits before anything is pushed, as step 6 does for the writer's:
+   `git -C <worktree> log --format='%h %s' origin/<branch>..HEAD` and `git -C <worktree> diff
+   --stat origin/<branch>..HEAD`. They should only swap images under `docs/<app>/img/` and the
+   links to them, and no subject or image may disclose a `(security)` gap. Then tell the writer
+   to push and refresh the PR body (phase 4 of its brief): the Screenshots section becomes
+   before/after tables from `scripts/screenshot_table.py`, keeping any flagged screenshots that
+   weren't recaptured, and the Risk & Review header notes the later commits weren't reviewed.
 7. Put each clone you checked out back on its original branch, and restart those resources.
 
 ## Pitfalls

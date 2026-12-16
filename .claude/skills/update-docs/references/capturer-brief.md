@@ -35,7 +35,7 @@ look like a clean, real use of the app.
    setting, not the browser, so switch a dark original's theme with a step in the app. A
    cropped original gets an `element` crop of the same dialog or panel. If a dialog doesn't fit
    at 1080 pixels, raise that shot's viewport height rather than cut it off.
-4. **Check every capture with `Read`** before using it. Retake it if it shows an error toast, a
+4. **Check every capture with `Read`** before using it, above all one whose line has a `warning`. Retake it if it shows an error toast, a
    spinner, the page behind a dialog, empty data where the text implies some, or anything
    personal. Hide dev-only text, such as the sidebar's "Versions: UI 0.0.0, API 0.0.0", with the
    spec's `hide` list. Leftover test data with machine-made names ("Uploaded Eval 1794244776944")

@@ -57,6 +57,10 @@ const spec = JSON.parse(readFileSync(args[0], 'utf8'));
 const onlyIdx = args.indexOf('--only');
 if (onlyIdx >= 0 && !args[onlyIdx + 1]) { console.error('usage: node capture.mjs <spec.json> [--only name1,name2]'); process.exit(2); }
 const only = onlyIdx >= 0 ? new Set(args[onlyIdx + 1].split(',')) : null;
+if (only) {
+  const unknown = [...only].filter(n => !(spec.shots || []).some(s => s.name === n));
+  if (unknown.length) { console.error(`--only names shots the spec doesn't have: ${unknown.join(', ')}`); process.exit(2); }
+}
 const base = spec.baseUrl.replace(/\/$/, '');
 const outDir = spec.outDir || path.dirname(path.resolve(args[0]));
 mkdirSync(outDir, { recursive: true });
@@ -68,11 +72,12 @@ const context = await browser.newContext({
 });
 const page = await context.newPage();
 
+let unsettled = false; // a spinner or progress bar was still showing after the wait
 async function settle() {
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
   // Wait out spinners and progress bars, if the app shows any.
   await page.locator('mat-spinner, mat-progress-spinner, mat-progress-bar, .loading').first()
-    .waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+    .waitFor({ state: 'hidden', timeout: 10000 }).catch(() => { unsettled = true; });
   await page.waitForTimeout(300);
 }
 
@@ -112,6 +117,7 @@ let failed = 0;
 for (const shot of spec.shots) {
   if (only && !only.has(shot.name)) continue;
   const file = path.join(outDir, shot.name);
+  unsettled = false;
   try {
     await page.setViewportSize({ ...defaultViewport, ...(shot.viewport || {}) });
     const url = /^https?:/.test(shot.url) ? shot.url : base + (shot.url.startsWith('/') ? '' : '/') + shot.url;
@@ -141,7 +147,7 @@ for (const shot of spec.shots) {
     if (onKeycloak()) throw new Error('on the Keycloak login page, not the app');
     if (shot.element) await page.locator(shot.element).first().screenshot({ path: file, timeout: 10000 });
     else await page.screenshot({ path: file, fullPage: !!shot.fullPage });
-    console.log(JSON.stringify({ name: shot.name, ok: true, file, url: page.url() }));
+    console.log(JSON.stringify({ name: shot.name, ok: true, file, url: page.url(), ...(unsettled ? { warning: 'a spinner or progress bar was still showing; check the image' } : {}) }));
   } catch (e) {
     failed++;
     await page.screenshot({ path: file.replace(/(\.[^./]+)?$/, '.error.png') }).catch(() => {});

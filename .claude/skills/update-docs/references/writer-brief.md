@@ -162,9 +162,9 @@ commit stays in its history even after a later commit removes it.
    Leave everything about a `(security)` gap out of the body and the docs: the question, any
    finding about the same code, and any "Not settled" or "Noticed" entry about it. They go in
    your report only. With an existing PR to update, build the Screenshots section from
-   `screenshot_table.py <base> HEAD` (with `--local /tmp/update-docs/<app>/img` in a dry run,
-   since HEAD isn't pushed) for images the branch already replaced, and don't flag those again
-   unless these releases changed the view again.
+   `screenshot_table.py <base> origin/<branch>` for images the PR already replaced: those
+   commits are pushed, and this run's aren't yet (the script refuses an unpushed head). Don't
+   flag those images again unless these releases changed the view again.
 3. Dry run: write the body to `/tmp/update-docs/<app>/pr-body.md`, and stop.
 4. Otherwise, follow the crucible-pr skill to review the branch and write the description, up to
    and including `record.sh finalize`, `record.sh check` and the Risk & Review section from
@@ -203,8 +203,11 @@ report again.
 
 This never happens in a dry run: there's no PR to update.
 
-A capturer has committed recaptured screenshots to your branch. Run `git log` to see them. Push,
-then rebuild the body's Screenshots section from
+A capturer has committed recaptured screenshots to your branch. Run `git log` to see them, and
+wait until the orchestrator has checked them (release mode step 8). Then push, and rebuild the
+body's Screenshots section from
 `python3 /workspaces/crucible-development/.claude/skills/update-docs/scripts/screenshot_table.py <base-sha> HEAD`,
 run in the worktree after the push. Keep any flagged screenshots that weren't recaptured in the
-list. Update the PR with `gh pr edit <number> --repo cmu-sei/crucible --body-file <file>`.
+list. crucible-pr didn't review these commits, so add ", later commits not reviewed" after the
+commit in the Risk & Review header, as crucible-pr's "Keep it current" says. Update the PR with
+`gh pr edit <number> --repo cmu-sei/crucible --body-file <file>`.
