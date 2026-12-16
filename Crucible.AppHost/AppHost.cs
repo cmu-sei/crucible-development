@@ -1524,8 +1524,8 @@ public static partial class BuilderExtensions
     /// <summary>
     /// RangerAI (https://github.com/cmu-sei/rangerai): Chronicle and Scenario Builder, each a .NET API
     /// with an Angular UI. Each API uses its own storage configuration (currently SQLite).
-    /// The APIs target net11.0. Launch:RangerAIKeycloak enables sign-in through the crucible realm.
-    /// GraySpace (AddGraySpace) starts with them.
+    /// The APIs target net11.0. Launch:RangerAIKeycloak enables sign-in through the crucible realm,
+    /// for GraySpace (AddGraySpace) too, which starts with them.
     /// </summary>
     public static void AddRangerAI(this IDistributedApplicationBuilder builder, IResourceBuilder<KeycloakResource> keycloak, LaunchOptions options)
     {
@@ -1587,7 +1587,7 @@ public static partial class BuilderExtensions
             scenarioBuilderUi.WaitFor(keycloak);
         }
 
-        if (builder.AddGraySpace(start: IsEnabled(rangerMode), scenarioBuilderUiUrl))
+        if (builder.AddGraySpace(start: IsEnabled(rangerMode), scenarioBuilderUiUrl, keycloak, options.RangerAIKeycloak))
         {
             // The app switchers' GraySpace entry (Apps:1) defaults to a deployed GraySpace's address.
             chronicleApi.WithEnvironment("Apps__1__Url", GraySpaceUiUrl);
@@ -1604,6 +1604,9 @@ public static partial class BuilderExtensions
         }
     }
 
+    // The crucible realm, as the RangerAI apps and GraySpace reach it
+    private const string CrucibleRealmUrl = "https://localhost:8443/realms/crucible";
+
     private const int GraySpaceUiPort = 3000;
     private const string GraySpaceUiUrl = "http://localhost:3000";
 
@@ -1613,12 +1616,15 @@ public static partial class BuilderExtensions
     /// (aspire/GraySpace.AppHost) runs them, with no Proxmox: every guest of the topology reports as
     /// running, and Prometheus scrapes simulated router metrics. Generated config and data go where that
     /// AppHost keeps them (aspire/.data, git-ignored), and Prometheus is downloaded once into
-    /// ~/.cache/grayspace-dev. GraySpace has its own sign-in (admin, builder and user, password
-    /// grayspace-dev) and no Keycloak login yet, so Launch:RangerAIKeycloak doesn't change it.
+    /// ~/.cache/grayspace-dev. With Launch:RangerAIKeycloak, people sign in through the crucible realm
+    /// (grayspace.ui; Swagger UI grayspace.api) and their realm roles give their GraySpace role:
+    /// Administrator is admin (user admin), Content Developer builder (contentdev), others user (user1).
+    /// Without it, GraySpace's own accounts: admin, builder and user, password grayspace-dev.
     /// The UI is always the development server, whichever UI mode RangerAI's own UIs run in.
     /// </summary>
     /// <returns>False when GraySpace was left out: no checkout, or its data directory can't be written.</returns>
-    private static bool AddGraySpace(this IDistributedApplicationBuilder builder, bool start, string scenarioBuilderUiUrl)
+    private static bool AddGraySpace(this IDistributedApplicationBuilder builder, bool start, string scenarioBuilderUiUrl,
+        IResourceBuilder<KeycloakResource> keycloak, bool useKeycloak)
     {
         const string root = "/mnt/data/crucible/grayspace";
 
@@ -1758,8 +1764,6 @@ public static partial class BuilderExtensions
             .WithEnvironment("GRAYSPACE_DEPLOYMENTS_PATH", $"{data}/deployments")
             .WithEnvironment("PROMETHEUS_URL", prometheusUrl)
             .WithEnvironment("GRAYSPACE_API_TOKEN", token)
-            .WithEnvironment("GRAYSPACE_SEED_USERS", "admin:admin,builder:builder,user:user")
-            .WithEnvironment("GRAYSPACE_SEED_PASSWORD", "grayspace-dev")
             // The header's app switcher, with the ports the apps have here
             .WithEnvironment("GRAYSPACE_APPS", apps);
 
@@ -1775,6 +1779,43 @@ public static partial class BuilderExtensions
             .WithEnvironment("REACT_APP_WS_URL", apiWsUrl)
             .WithEnvironment("BROWSER", "none")
             .WaitFor(api);
+
+        // Keycloak sign-in was added to GraySpace later (grayspace#18); an older checkout doesn't have it.
+        var oidcSupported = File.Exists($"{backend}/control/oidc.py");
+        if (useKeycloak && oidcSupported)
+        {
+            // Keycloak serves the ASP.NET dev certificate. Python finds the system store's other
+            // CN=localhost certificate (crucible-dev) first, so GraySpace reads this one directly.
+            var caBundle = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".aspnet", "dev-certs", "trust");
+            if (!Directory.Exists(caBundle))
+                Console.WriteLine($"GraySpace: {caBundle} not found, so Keycloak sign-in will fail to verify the realm's "
+                    + "certificate. Run `dotnet dev-certs https --trust` (postcreate.sh does this in the dev container).");
+            // Sign-in goes through the UI's origin (its /api proxy), so Keycloak returns there
+            api.WaitFor(keycloak)
+                .WithEnvironment("GRAYSPACE_AUTH_PROVIDERS", "oidc")
+                .WithEnvironment("GRAYSPACE_OIDC_AUTHORITY", CrucibleRealmUrl)
+                .WithEnvironment("GRAYSPACE_OIDC_CLIENT_ID", "grayspace.ui")
+                .WithEnvironment("GRAYSPACE_OIDC_SWAGGER_CLIENT_ID", "grayspace.api")
+                .WithEnvironment("GRAYSPACE_OIDC_AUDIENCE", "grayspace")
+                .WithEnvironment("GRAYSPACE_OIDC_CA_BUNDLE", caBundle)
+                .WithEnvironment("GRAYSPACE_PUBLIC_URL", uiUrl)
+                // Names the owner of the dev/dev2 bootstrap deployments so a fresh, Keycloak-first start gives
+                // them to "admin" rather than no one. With local accounts off this creates no local account.
+                .WithEnvironment("GRAYSPACE_BOOTSTRAP_ADMIN", "admin")
+                // On a run after the plain profile, the local admin owns dev and dev2; the Keycloak admin
+                // (also "admin") takes that account over instead of getting a fresh, empty one.
+                .WithEnvironment("GRAYSPACE_OIDC_ADOPT_LOCAL", "true");
+            ui.WaitFor(keycloak);
+        }
+        else
+        {
+            if (useKeycloak)
+                Console.WriteLine("GraySpace: this checkout predates Keycloak sign-in (grayspace#18); "
+                    + $"update it (git -C {root} pull) for SSO. Using local seed accounts for now.");
+            api.WithEnvironment("GRAYSPACE_SEED_USERS", "admin:admin,builder:builder,user:user")
+                .WithEnvironment("GRAYSPACE_SEED_PASSWORD", "grayspace-dev");
+        }
 
         var uiInstaller = builder.Resources.OfType<JavaScriptInstallerResource>()
             .FirstOrDefault(r => r.Name == "grayspace-ui-installer");
@@ -1835,7 +1876,7 @@ public static partial class BuilderExtensions
     /// </summary>
     private static void ConfigureRangerAIKeycloak(IResourceBuilder<DotnetProjectResource> api, IResourceBuilder<KeycloakResource> keycloak, string audience)
     {
-        const string realm = "https://localhost:8443/realms/crucible";
+        const string realm = CrucibleRealmUrl;
 
         api.WaitFor(keycloak)
             .WithEnvironment("Authorization__Authority", realm)
