@@ -235,7 +235,7 @@ With `--dry-run`, step 6 lists the chart changes this PR would make instead.
 ### 9. Open the docs PRs
 
 Only if the user said yes in step 6. Read the update-docs skill's
-`references/release-mode.md` (`.claude/skills/update-docs/` in crucible-dev) and follow it, with
+`references/release-mode.md` (in `update-docs/`, next to this skill's own directory) and follow it, with
 one `--to <Repo>=<version>` for each release you published and nothing else as targets. Releases
 the user held back aren't documented.
 

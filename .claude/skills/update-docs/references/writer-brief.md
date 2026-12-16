@@ -12,6 +12,7 @@ against the code, and reviewers will read the PR.
 
 **Inputs**
 
+- Skill directory: `<skill-dir>`. The files and scripts named below are under it.
 - Docs worktree: `<path>`, branch `<branch>`. Work only here. Base: `<base-sha>`, the commit
   the branch forked from `origin/main` (for an existing PR's branch, its merge-base with
   `origin/main`). Diff against this base, never against a later `origin/main`.
@@ -38,7 +39,7 @@ re-read on every turn, so read what users can see and skip the rest: start from
 `git -C <clone> diff --stat <documented> <target>`, then open only the files whose changes show
 in the UI or the API's behavior.
 
-Read `/workspaces/crucible-development/.claude/skills/update-docs/references/evidence.md` before you research. It says where to look besides the app repositories and what
+Read `<skill-dir>/references/evidence.md` before you research. It says where to look besides the app repositories and what
 counts as evidence, and the verifiers judge your text by the same rules. When the code may not
 do what was intended, document what ships, then add the mismatch to
 `/tmp/update-docs/<app>/questions.md`: what the docs now say, what looks unintended, and
@@ -113,7 +114,7 @@ You'll work in phases. Stop after phase 1 and report. You'll get a message for e
    ```
 
    If `docs-releases/README.md` doesn't exist, copy it from
-   `/workspaces/crucible-development/.claude/skills/update-docs/assets/docs-releases-README.md`.
+   `<skill-dir>/assets/docs-releases-README.md`.
    Update the marker only when this branch has work for the release: a docs change, or a
    screenshot the release made stale. A release that only made screenshots stale still gets a
    PR, so they're flagged somewhere a reviewer sees. With neither, leave the marker alone and
@@ -163,12 +164,12 @@ commit stays in its history even after a later commit removes it.
    commits an existing PR already pushed: that would need a force-push. Do the same with any
    later commit, crucible-pr's review fixes included, that writes or removes such text.
 2. Write the body as
-   `/workspaces/crucible-development/.claude/skills/update-docs/references/pr-body.md` describes,
+   `<skill-dir>/references/pr-body.md` describes,
    with the flagged screenshots from `screenshots.md` and the questions from `questions.md`.
    Leave everything about a `(security)` gap out of the body and the docs: the question, any
    finding about the same code, and any "Not settled" or "Noticed" entry about it. They go in
    your report only. With an existing PR to update, build the Screenshots section from
-   `python3 /workspaces/crucible-development/.claude/skills/update-docs/scripts/screenshot_table.py <base> origin/<branch>`
+   `python3 <skill-dir>/scripts/screenshot_table.py <base> origin/<branch>`
    for images the PR already replaced: those
    commits are pushed, and this run's aren't yet (the script refuses an unpushed head). Don't
    flag those images again unless these releases changed the view again.
@@ -215,7 +216,7 @@ This never happens in a dry run: there's no PR to update.
 A capturer has committed recaptured screenshots to your branch. Run `git log` to see them, and
 wait until the orchestrator has checked them (release mode step 8). Then push, and rebuild the
 body's Screenshots section from
-`python3 /workspaces/crucible-development/.claude/skills/update-docs/scripts/screenshot_table.py <base-sha> HEAD`,
+`python3 <skill-dir>/scripts/screenshot_table.py <base-sha> HEAD`,
 run in the worktree after the push. Keep any flagged screenshots that weren't recaptured in the
 list. crucible-pr didn't review these commits, so add ", later commits not reviewed" after the
 commit in the Risk & Review header, as crucible-pr's "Keep it current" says. Update the PR with

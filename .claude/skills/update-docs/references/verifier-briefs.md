@@ -10,6 +10,7 @@ mode there's no documented release: give each repository as `<Repo>: <target>` a
 whole guide".
 
 ```text
+- Skill directory: <skill-dir>. The files named below are under it.
 - Releases (documented -> target): <Repo>: <documented> -> <target>, one per line.
 - Local clones, read-only, tags fetched: <Repo>: <path>, one per line.
 - Companion repositories, for checking the other layer only: <Repo>: <tag> (<clone path>, tags
@@ -21,7 +22,7 @@ The code at the target tag is the truth. Read it with `git -C <clone> show <targ
 `git -C <clone> grep -n '<term>' <target>`, and `git -C <clone> diff <documented> <target>`.
 Never read a clone's working tree: it may be ahead of the release or modified.
 
-Before you start, read `/workspaces/crucible-development/.claude/skills/update-docs/references/evidence.md`. It says where to look besides the app repositories and what counts
+Before you start, read `<skill-dir>/references/evidence.md`. It says where to look besides the app repositories and what counts
 as evidence. Where the code may not do what was intended, report a QUESTION, with citations for
 both sides.
 ```

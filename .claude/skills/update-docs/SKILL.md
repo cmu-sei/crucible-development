@@ -23,6 +23,13 @@ read the mode's reference and follow it:
 - Release mode: [references/release-mode.md](references/release-mode.md)
 - Audit mode: [references/audit-mode.md](references/audit-mode.md)
 
+**The skill directory.** `scripts/`, `references/` and `assets/` paths are relative to this
+skill's own directory: the "Base directory for this skill" shown when it loads, or the directory
+that holds this file. Run the scripts by that absolute path. The briefs say `<skill-dir>`: fill
+in the same absolute path, so every subagent reads this copy of the skill. Don't assume the
+skill is in `/workspaces/crucible-development`: it may be running from another worktree or
+branch, and that checkout may hold a different version.
+
 ## Apps and repositories
 
 | App (guide) | Repositories (local clone under `/mnt/data/crucible/`) |

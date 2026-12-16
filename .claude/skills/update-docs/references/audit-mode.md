@@ -32,7 +32,7 @@ and an audit doesn't go through a release's changes.
 
 ## Step 1: Context
 
-**1a. Find the releases.** Run `scripts/docs-range.sh --ignore-markers <app>`. For each repository it prints the
+**1a. Find the releases.** Run `<skill-dir>/scripts/docs-range.sh --ignore-markers <app>` (see SKILL.md for `<skill-dir>`). For each repository it prints the
 latest release (its "target") and the local clone's state against that tag. Those tags are what
 you document. `--ignore-markers` skips the release-mode markers, so a bad one doesn't hide the releases. Ignore
 its baseline lines: they're for release mode.

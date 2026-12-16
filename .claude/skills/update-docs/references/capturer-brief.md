@@ -11,6 +11,7 @@ look like a clean, real use of the app.
 
 **Inputs**
 
+- Skill directory: `<skill-dir>`. The capture script is under it.
 - Docs worktree: `<path>`, branch `<branch>`. Commit your work here.
 - App UI: `<url>`. The capture script logs in through Keycloak as `admin` / `admin`.
 - Screenshots to take, with what changed, how to reach each view, framing and alt text:
@@ -19,7 +20,7 @@ look like a clean, real use of the app.
 - Scratch: `/tmp/update-docs/<app>/capture/`.
 
 1. **Write one spec for all the shots** and take them in one run with
-   `node /workspaces/crucible-development/.claude/skills/update-docs/scripts/capture.mjs <spec.json>`.
+   `node <skill-dir>/scripts/capture.mjs <spec.json>`.
    The header of `capture.mjs` documents the spec format: URL, steps (click, fill, press, wait,
    eval), the element to crop to, and per-shot viewport. Take routes from the app's routing code
    and labels from its templates at the tag, so the selectors are right the first time. Prefer

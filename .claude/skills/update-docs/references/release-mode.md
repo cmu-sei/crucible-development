@@ -79,7 +79,7 @@ reviews that range again, which costs little. Say so in the report.
 
 ## 1. Range
 
-Run `scripts/docs-range.sh <targets> [--to ...]`. For each guide it prints the marker on
+Run `<skill-dir>/scripts/docs-range.sh <targets> [--to ...]` (see SKILL.md for `<skill-dir>`). For each guide it prints the marker on
 `origin/main`, each repository's documented release, the target release and the releases in
 between, the local clone's state against the target tag, and open docs PRs touching the guide.
 It exits 3 when it printed an ERROR. Read those lines: rerun for a failed GitHub call or fetch,
