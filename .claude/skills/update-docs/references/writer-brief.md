@@ -21,9 +21,10 @@ against the code, and reviewers will read the PR.
 - Releases to document (documented release, then target, with every release in between):
   `<Repo>: <documented> -> <target> (<releases in range>)`, one per line.
 - Local clones (read-only, tags fetched): `<Repo>: <path>`, one per line.
-- Companion repositories, for checking the other layer only (not documented, not in the
-  marker): `<Repo>: <tag> (<clone path>, tags fetched), one per line, or "none">`. When only a UI was released, this is the
-  API release that UI shipped against, so a who-can claim can be checked at both layers.
+- Companion repositories, for checking the other layer only (not documented in this run, and
+  their marker entries don't move): `<Repo>: <tag> (<clone path>, tags fetched), one per line,
+  or "none">`. When only a UI was released, this is the API release that UI shipped against, or
+  the newer one the guide already documents, so a who-can claim can be checked at both layers.
 - Release notes drafted by create-releases, if any: `<paths or "none">`.
 - Open docs PRs touching this guide: `<#n author: title, or "none">`. List the overlap in the
   PR's Related section, but document every change in the range on this branch anyway.
@@ -184,7 +185,9 @@ the risk scorer and each required reviewer on the new HEAD, as crucible-pr's re-
 describes, and tell them what changed (`git diff <old head> HEAD`; empty for a pure reword or
 squash). Record the runs, rerun `bash lint-docs.sh` at the new HEAD and record it with
 `record.sh tests`, then run `record.sh finalize`, `record.sh check` and `record.sh summary`.
-Rewrite the body with the new Risk & Review section, and report again as in step 5.
+Rewrite the body with the new Risk & Review section, and report again as in step 5. In a dry
+run there's no review record: rewrite the history and the body, skip the review steps, and
+report again.
 
 **3b. Open it, when the orchestrator says to.**
 

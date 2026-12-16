@@ -245,8 +245,12 @@ for a in "${APPS[@]}"; do
       ctag=$(awk -F'\t' -v d="$ref_date" '$2 <= d {t=$1} END {print t}' <<<"$crel")
       floor=""
       [[ -n $marker ]] && floor=$(jq -r --arg r "$c" '.[$r] // empty' <<<"$marker")
+      if [[ -n $floor ]] && ! cut -f1 <<<"$crel" | grep -qxF "$floor"; then
+        echo "companion $c: ERROR the marker says $floor, which isn't a published application release. Fix docs-releases/$a.json."
+        errors=$((errors + 1)); bump ERROR; continue
+      fi
       if [[ -n $floor ]] && { [[ -z $ctag ]] || vgt "$floor" "$ctag"; }; then
-        echo "companion $c: $floor (the release the guide already documents, newer than the target's release; for checking the other layer, not documented)"
+        echo "companion $c: $floor (the release the guide already documents, newer than any published by the target's date; for checking the other layer, not documented)"
         clone_state "$c" "$floor"; continue
       fi
       if [[ -z $ctag ]]; then echo "companion $c: none (no application release before the target)"; continue; fi
