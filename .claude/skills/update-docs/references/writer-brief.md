@@ -151,9 +151,10 @@ commit stays in its history even after a later commit removes it.
 
 1. If anything is marked `(security)`, rewrite this branch's unpushed history so that no commit
    subject, message or intermediate diff mentions the gap: squash the commits that added and then
-   removed it, and reword subjects that name it. The simplest way is `git reset --soft <base>`
-   and one new commit with a neutral subject. Don't rewrite commits an existing PR already
-   pushed.
+   removed it, and reword subjects that name it. The simplest way is a soft reset to the last
+   pushed commit and one new commit with a neutral subject: `git reset --soft <base>` for a new
+   branch, `git reset --soft origin/<branch>` for an existing PR's branch. Never rewrite commits
+   an existing PR already pushed: that would need a force-push.
 2. Write the body as
    `/workspaces/crucible-development/.claude/skills/update-docs/references/pr-body.md` describes,
    with the flagged screenshots from `screenshots.md` and the questions from `questions.md`.
@@ -175,6 +176,15 @@ commit stays in its history even after a later commit removes it.
 5. Write the final body, Risk & Review included, to `/tmp/update-docs/<app>/pr-body.md`. Report
    its path, `git log --format='%h %s' <base>..HEAD`, the risk tier, and each review finding with
    what was done about it. Then wait.
+
+**After a send-back.** If the orchestrator sends you back to remove something about a
+`(security)` gap, fix it the same way as step 1, without pushing. A rewrite moves HEAD past what
+crucible-pr reviewed, so `record.sh check` fails until the record covers the new HEAD. Resume
+the risk scorer and each required reviewer on the new HEAD, as crucible-pr's re-check step
+describes, and tell them what changed (`git diff <old head> HEAD`; empty for a pure reword or
+squash). Record the runs, rerun `bash lint-docs.sh` at the new HEAD and record it with
+`record.sh tests`, then run `record.sh finalize`, `record.sh check` and `record.sh summary`.
+Rewrite the body with the new Risk & Review section, and report again as in step 5.
 
 **3b. Open it, when the orchestrator says to.**
 

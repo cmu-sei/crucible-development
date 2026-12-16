@@ -89,8 +89,9 @@ A guide whose status is ERROR isn't up to date; decide nothing about it until th
 Drop repositories that are up to date, and guides with nothing left. For each guide you keep,
 the script also prints its **companions** (`companion <Repo>: <tag>`): the guide's
 repositories with nothing to document in this run (not targeted, or up to date), at the highest
-application release published by the time the newest target came out, with each clone's state
-(the script fetches their tags). They aren't documented, but the writer and
+application release published by the time the newest target came out, or at the release the
+marker already documents for them when that's newer, with each clone's state (the script
+fetches their tags). They aren't documented, but the writer and
 verifiers read them to check the other layer: a UI release's who-can claims also depend on its
 API. Pass them to every agent as printed. Show the user a short table
 of guide, repository, documented release, target, releases in range, and open docs PRs. This
@@ -218,8 +219,10 @@ the list of screenshots that may need recapturing and the Risk & Review section,
 
 When a writer reports, check before anything is public: read the body file, the commit subjects
 it lists, and `git -C <worktree> diff <base>..HEAD`. If any of them would disclose a `(security)`
-gap, send the writer back to remove it (rewording or squashing unpushed commits) and check
-again. Then tell it to push and open the PR (phase 3b).
+gap, send the writer back to remove it (rewording or squashing unpushed commits). Rewriting
+commits moves HEAD past what crucible-pr reviewed and scored, so the writer then brings its
+review record up to the new HEAD and rewrites the body (phase 3a, "After a send-back"). Check
+the new body, subjects and diff again. Then tell it to push and open the PR (phase 3b).
 
 With `--dry-run`, writers don't push and don't run crucible-pr. Each one writes its PR body to
 `/tmp/update-docs/<app>/pr-body.md` and keeps its branch local.

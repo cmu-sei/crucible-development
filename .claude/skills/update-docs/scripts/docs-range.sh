@@ -229,8 +229,9 @@ for a in "${APPS[@]}"; do
 
   # Companions: the guide's repositories with nothing to document in this run (not targeted, or
   # up to date), at the highest application release published by the time the newest target with
-  # work came out. Not documented here; the writer and verifiers read them to check the other
-  # layer (a UI's who-can claims against its API), and a recapture runs them.
+  # work came out, but never below the release the marker says the guide already documents for
+  # them: the docs already describe that one. Not documented here; the writer and verifiers read
+  # them to check the other layer (a UI's who-can claims against its API), and a recapture runs them.
   if [[ -z $ref_date ]]; then
     for u in "${uptodate[@]}"; do clone_state "${u%%=*}" "${u#*=}"; done
   else
@@ -242,6 +243,12 @@ for a in "${APPS[@]}"; do
         echo "companion $c: ERROR reading releases after 3 tries"; errors=$((errors + 1)); bump ERROR; continue
       fi
       ctag=$(awk -F'\t' -v d="$ref_date" '$2 <= d {t=$1} END {print t}' <<<"$crel")
+      floor=""
+      [[ -n $marker ]] && floor=$(jq -r --arg r "$c" '.[$r] // empty' <<<"$marker")
+      if [[ -n $floor ]] && { [[ -z $ctag ]] || vgt "$floor" "$ctag"; }; then
+        echo "companion $c: $floor (the release the guide already documents, newer than the target's release; for checking the other layer, not documented)"
+        clone_state "$c" "$floor"; continue
+      fi
       if [[ -z $ctag ]]; then echo "companion $c: none (no application release before the target)"; continue; fi
       echo "companion $c: $ctag (highest release published by the target's release; for checking the other layer, not documented)"
       clone_state "$c" "$ctag"
