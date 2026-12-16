@@ -62,8 +62,9 @@ You'll work in phases. Stop after phase 1 and report. You'll get a message for e
      when the notes don't make its effect clear:
      `gh pr view N -R cmu-sei/<Repo> --json title,body`. For Dependabot PRs the title is enough,
      except for a library that renders UI or decides behavior, above all
-     `@cmusei/crucible-common`: compare it at the two pinned versions
-     (`git -C /mnt/data/crucible/libraries/Crucible.Common.Ui fetch --tags origin`, then
+     `@cmusei/crucible-common`, including a lockfile-only update: compare it at the versions the
+     two releases resolve in `package-lock.json` (see evidence.md;
+     `git -C /mnt/data/crucible/libraries/Crucible.Common.Ui fetch --tags origin`, then
      `git -C /mnt/data/crucible/libraries/Crucible.Common.Ui diff <old> <new>`) and keep what
      users would see.
    - The code: UI templates, components and `settings.json` show what users see. API controllers,
@@ -150,19 +151,25 @@ commit stays in its history even after a later commit removes it.
 
 **3a. Prepare, without pushing.**
 
-1. If anything is marked `(security)`, rewrite this branch's unpushed history so that no commit
-   subject, message or intermediate diff mentions the gap: squash the commits that added and then
-   removed it, and reword subjects that name it. The simplest way is a soft reset to the last
-   pushed commit and one new commit with a neutral subject: `git reset --soft <base>` for a new
-   branch, `git reset --soft origin/<branch>` for an existing PR's branch. Never rewrite commits
-   an existing PR already pushed: that would need a force-push.
+1. If anything is marked `(security)`, or the orchestrator told you some of your text touches a
+   `(security)` gap, rewrite this branch's unpushed history so that no commit subject, message
+   or intermediate diff mentions the gap: squash the commits that added and then removed it, and
+   reword subjects that name it. The simplest way is a soft reset to the last pushed commit and
+   one new commit with a neutral subject: `git reset --soft <base>` for a new branch. For an
+   existing PR's branch, first `git fetch origin <branch>` and check that `origin/<branch>` is
+   an ancestor of HEAD (`git merge-base --is-ancestor origin/<branch> HEAD`). If it isn't,
+   someone pushed to the PR since you started: stop and report, because a reset onto their
+   commit would silently undo it. If it is, `git reset --soft origin/<branch>`. Never rewrite
+   commits an existing PR already pushed: that would need a force-push. Do the same with any
+   later commit, crucible-pr's review fixes included, that writes or removes such text.
 2. Write the body as
    `/workspaces/crucible-development/.claude/skills/update-docs/references/pr-body.md` describes,
    with the flagged screenshots from `screenshots.md` and the questions from `questions.md`.
    Leave everything about a `(security)` gap out of the body and the docs: the question, any
    finding about the same code, and any "Not settled" or "Noticed" entry about it. They go in
    your report only. With an existing PR to update, build the Screenshots section from
-   `screenshot_table.py <base> origin/<branch>` for images the PR already replaced: those
+   `python3 /workspaces/crucible-development/.claude/skills/update-docs/scripts/screenshot_table.py <base> origin/<branch>`
+   for images the PR already replaced: those
    commits are pushed, and this run's aren't yet (the script refuses an unpushed head). Don't
    flag those images again unless these releases changed the view again.
 3. Dry run: write the body to `/tmp/update-docs/<app>/pr-body.md`, and stop.
@@ -171,15 +178,17 @@ commit stays in its history even after a later commit removes it.
    `record.sh summary`, but stop before its "Open it" step: don't push and don't create or edit
    the PR. Invoke it with the Skill tool, or read `~/.agents/skills/crucible-pr/SKILL.md`. The
    task statement says which releases this documents and that the docs must match the code at
-   those tags. With an existing PR to update, use crucible-pr's flow for existing PRs to review
-   the new commits. If crucible-pr would have you ask the user something, stop and report the
-   question instead.
+   those tags. With an existing PR to update, still use this normal flow, in this worktree and
+   over `<base>..HEAD`, with the record kept here; not crucible-pr's flow for existing PRs,
+   which reviews only the PR's pushed head in a worktree of its own. If crucible-pr would have
+   you ask the user something, stop and report the question instead.
 5. Write the final body, Risk & Review included, to `/tmp/update-docs/<app>/pr-body.md`. Report
-   its path, `git log --format='%h %s' <base>..HEAD`, the risk tier, and each review finding with
-   what was done about it. Then wait.
+   its path, the PR title you'll use, `git log --format='%h %s' <base>..HEAD`, the risk tier, and
+   each review finding with what was done about it. Then wait.
 
-**After a send-back.** If the orchestrator sends you back to remove something about a
-`(security)` gap, fix it the same way as step 1, without pushing. A rewrite moves HEAD past what
+**After a send-back.** The orchestrator may send you back with verifier findings on docs text
+crucible-pr's review changed (fix them as in phase 2), or to remove something about a
+`(security)` gap (fix it the same way as step 1). Don't push. A rewrite moves HEAD past what
 crucible-pr reviewed, so `record.sh check` fails until the record covers the new HEAD. Resume
 the risk scorer and each required reviewer on the new HEAD, as crucible-pr's re-check step
 describes, and tell them what changed (`git diff <old head> HEAD`; empty for a pure reword or
@@ -194,7 +203,7 @@ report again.
 1. Push:
    `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -u origin <branch>`.
 2. Open the PR as a draft with `gh pr create --draft --repo cmu-sei/crucible --base main --head
-   <branch> --title "<title>" --body-file /tmp/update-docs/<app>/pr-body.md`. With an existing PR
+   <branch> --title "<the title you reported>" --body-file /tmp/update-docs/<app>/pr-body.md`. With an existing PR
    to update, replace its description with `gh pr edit <n> --repo cmu-sei/crucible --body-file
    <file>` instead; don't open a second PR.
 3. Add the labels with crucible-pr's `record.sh label <number>`, and report the PR URL.

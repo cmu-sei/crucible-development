@@ -105,8 +105,8 @@ Ask once, with AskUserQuestion, combining what applies:
   before the target (the script prints it), so this run documents only the target release.
   From create-releases, that's the "last release" its survey showed. Let the user name an older
   release if the docs are known to be further behind.
-- **An open `[RELEASE-MODE]` docs PR for the same guide** (it edits the guide's marker). Recommend
-  updating that PR: the writer works on its branch, extends it to the new target, and refreshes
+- **An open `[RELEASE-MODE]` docs PR for the same guide** (it edits the guide's marker). If it's
+  a draft, recommend updating that PR: the writer works on its branch, extends it to the new target, and refreshes
   the description. A second PR would conflict on the marker and the same sections. If the user
   agrees, read the marker on that PR's branch. Add each of its entries as a `--to <Repo>=<tag>`
   pin, unless this run targets a newer release of that repository, and rerun `docs-range.sh`.
@@ -116,7 +116,9 @@ Ask once, with AskUserQuestion, combining what applies:
   draft body's Range line (`<Repo>: <documented> -> <target>`) without asking again, so the
   draft's earlier releases stay in scope. Only extend a branch in `cmu-sei/crucible` (check that
   `gh pr view <n> --repo cmu-sei/crucible --json headRepository,headRepositoryOwner` gives
-  `cmu-sei/crucible`); for a PR from a fork, recommend a new PR instead.
+  `cmu-sei/crucible`); for a PR from a fork, recommend a new PR instead. If the PR is ready for
+  review, its reviewers may already be reading it: ask whether to return it to draft
+  (`gh pr ready <n> --undo`) before extending it, or to wait until it merges.
 - **Leftovers from an earlier run** of the same guide. A dry run, or an interrupted run, keeps
   its worktree, branch and scratch files under `/tmp/update-docs/<app>/`. Check the worktree for
   uncommitted changes (`git -C <path> status --porcelain`) and the branch for commits that no PR
@@ -124,8 +126,10 @@ Ask once, with AskUserQuestion, combining what applies:
   leftover aside before step 3: `mkdir -p /tmp/update-docs/<app>-kept-<n>`, `git -C
   /mnt/data/crucible/crucible-docs worktree move <path> /tmp/update-docs/<app>-kept-<n>/crucible-docs`,
   then move the scratch files there too, and tell the user where it is. A kept branch also means
-  this run uses a new branch name with a `-2` (or next free) suffix. Otherwise remove the leftover
-  without asking.
+  this run uses a new branch name with a `-2` (or next free) suffix. A kept leftover on an
+  existing PR's branch can't be renamed, and step 3 needs that branch: detach the kept worktree
+  (`git -C <kept path> checkout --detach`, which keeps its uncommitted changes) and tell the user
+  its changes aren't on the branch any more. Otherwise remove the leftover without asking.
 
 Other people's open PRs that touch the guide aren't a question. Pass them to the writer, which
 still documents every change in the range on its own branch, even one another PR also covers.
@@ -141,7 +145,10 @@ delete the directory. Anything the user kept was already moved aside in step 2. 
 otherwise end up in the new PR.
 
 For each guide, create its worktree from the latest `origin/main`, on a new branch that doesn't
-track it, so a push can't land on `main`. Name the branch after what it documents, so it's
+track it, so a push can't land on `main`. Step 1 read the marker from an earlier `origin/main`.
+After the fetch below, compare `git show origin/main:docs-releases/<app>.json` with the marker
+step 1 printed; if it moved (another docs PR merged), rerun step 1 for that guide before going
+on, so the range starts where the docs now are. Name the branch after what it documents, so it's
 unique and readable: `docs/<app>-` followed by each repository's short name and target, for
 example `docs/player-api-3.10.0-ui-3.7.0` or `docs/player-vm-ui-3.10.1`.
 
@@ -159,6 +166,10 @@ PR's branch in the worktree instead: `git fetch origin <pr-branch>`, then
 the same commit as `origin/<pr-branch>`, ask before using either.
 Then the base for the writer and verifiers is that branch's merge-base with `origin/main`, not
 `origin/main` itself. Pass the PR number to the writer.
+
+Save step 1's output for the guide (its repository, target and companion lines, as last run) to
+`/tmp/update-docs/<app>/range.txt`. Recapture (step 8) checks the clones against those tags, so
+it serves what the verifiers checked even after the marker moves.
 
 Then, in one turn and for every guide, spawn:
 
@@ -178,7 +189,7 @@ When a writer reports with a commit, start all three of these in one turn:
 Give every verifier the guide's companions as well as its releases.
 
 When a writer reports that there's nothing to document, it has committed nothing. Still run
-phase B, so that "nothing to document" gets checked too.
+phase B, with the base SHA as the commit, so that "nothing to document" gets checked too.
 
 ## 5. Reconcile and fix
 
@@ -200,8 +211,10 @@ For each guide, merge the verifier findings:
   shows the docs are wrong gets fixed like any other finding.
 - **Security gaps.** Everything about a `(security)` gap stays out of the PR: the question, any
   WRONG or other finding that cites the same code, and any "Not settled" or "Noticed" entry about
-  it. Give them to the user in your report instead. Step 6 checks the branch and the body for
-  them before anything is pushed.
+  it. Give them to the user in your report instead. Tell the writer which of its text touches a
+  `(security)` gap (the lines or the claim, not the gap's details), so it removes that text and
+  squashes it out of its history in phase 3a. Step 6 checks the branch and the body for them
+  before anything is pushed.
 - Send the rest to the writer with `SendMessage`. It fixes each one or rebuts it with evidence
   from the code at the tag.
 
@@ -217,12 +230,23 @@ crucible-pr skill's review and writes the final body from [pr-body.md](pr-body.m
 the list of screenshots that may need recapturing and the Risk & Review section, to
 `/tmp/update-docs/<app>/pr-body.md`. Writers do this in parallel.
 
-When a writer reports, check before anything is public: read the body file, the commit subjects
-it lists, and `git -C <worktree> diff <base>..HEAD`. If any of them would disclose a `(security)`
-gap, send the writer back to remove it (rewording or squashing unpushed commits). Rewriting
-commits moves HEAD past what crucible-pr reviewed and scored, so the writer then brings its
-review record up to the new HEAD and rewrites the body (phase 3a, "After a send-back"). Check
-the new body, subjects and diff again. Then tell it to push and open the PR (phase 3b).
+When a writer reports, check two things before anything is public.
+
+- **Docs changed after the verifiers.** crucible-pr's review can change the docs: a simplify
+  edit, a review fix. Diff the commit the verifiers last confirmed with HEAD (`git -C <worktree>
+  diff <verified sha> HEAD -- docs`). If any docs text changed, resume the accuracy and
+  permissions verifiers on that diff, and send their findings back to the writer as in step 5.
+- **Anything that would disclose a `(security)` gap.** Read the PR title and the body file it
+  reports, and every commit that isn't pushed yet, message and patch:
+  `git -C <worktree> log -p --format='%H%n%B' <pushed>..HEAD`, where `<pushed>` is `<base>`
+  for a new branch and `origin/<branch>` for an existing PR. A gap written in one commit and
+  removed in the next is still in the history. If anything would disclose a gap, send the
+  writer back to remove it (rewording or squashing unpushed commits).
+
+Either kind of send-back moves HEAD past what crucible-pr reviewed and scored, so the writer
+then brings its review record up to the new HEAD and rewrites the body (phase 3a, "After a
+send-back"). Check the new title, body and history again. Then tell it to push and open the PR
+(phase 3b), with the title you checked.
 
 With `--dry-run`, writers don't push and don't run crucible-pr. Each one writes its PR body to
 `/tmp/update-docs/<app>/pr-body.md` and keeps its branch local.
@@ -252,17 +276,17 @@ are pushed, unless the user wants a recapture, which needs them. Keep them for a
 
 1. **The clones must serve the release.** That means every repository the app runs, not only
    the ones this run documents: the documented ones at their target tag, the companions at the
-   tag step 1 printed for them, the same releases the verifiers checked. Rerun
-   `scripts/docs-range.sh` with exactly step 1's targets (not `<app>`, which would turn the
-   companions into targets at their latest release), and pin each documented repository to the
-   target step 1 resolved for it with `--to <Repo>=<target>`, even where step 1 had no pin, so
-   a release published since then can't change the targets or the companions. It prints the
-   same companions, so it checks each documented repository at the release this PR documents
-   and each companion at its tag.
-   It shows each clone's branch, whether it's clean, and how far it is from the tag. A clone is
-   ready only when it's clean and "at <tag>" or "0 files differ". A DIRTY clone serves its
-   uncommitted changes, so it isn't ready, even at the tag. Otherwise the app would show
-   something other than the release. Changing a clone's checkout changes the user's working
+   tag step 1 printed for them, the same releases the verifiers checked. Take those tags from
+   `/tmp/update-docs/<app>/range.txt` (step 3), not from a new `docs-range.sh` run: once the PR
+   merges, the marker equals the targets, and a rerun would print no companions. If the file is
+   gone, ask the user for the tags rather than guessing. For each clone (paths in SKILL.md), run
+   `git -C <clone> fetch origin --tags`, `git -C <clone> status --porcelain
+   --untracked-files=normal` and `git -C <clone> diff --name-only <tag> HEAD`. A clone is ready
+   only when both print nothing: clean, and serving the tag. Otherwise the app would show
+   something other than the release. A DIRTY clone serves its uncommitted changes, so it isn't
+   ready, even at the tag. A companion printed as `none` has no release to run: tell the user
+   its views may show unreleased code, and leave the shots that depend on it flagged unless the
+   user says to go ahead. Changing a clone's checkout changes the user's working
    tree, so ask before checking out the tag, detached, in the clean clones that need it. Never
    stash, reset or discard anyone's changes. Note each clone's original branch, and restore it
    at the end.
@@ -278,6 +302,11 @@ are pushed, unless the user wants a recapture, which needs them. Keep them for a
    override replaces only the first `Launch:Prod` entry. So before starting, read `Launch` in
    `Crucible.AppHost/appsettings.Development.json` and the environment (`Launch__*`). If the app
    is in `Dev`, its flag is set, or other apps are listed, tell the user and ask how to proceed.
+   Some views show another app's data: Gameboard's challenge search comes from TopoMojo, and
+   Alloy's event templates show Player, Caster and Steamfitter items. When a flagged shot needs
+   another app, start that one too (`Launch__Prod__1=<Other>`), from a clean clone at its latest
+   release, and check its clone the same way. If it can't run, leave those shots flagged rather
+   than capture an empty view.
    After the start, check the UI really is in prod mode: in `aspire describe` it's an executable
    running `bash` whose command ends in `npx serve`, and its console log ends with serve's
    `Accepting connections`. Dev mode shows `ng serve` and the Angular dev server instead.
@@ -293,13 +322,18 @@ are pushed, unless the user wants a recapture, which needs them. Keep them for a
 5. Spawn an **accuracy verifier** with the scope "screenshots only" for the images it committed.
    Send problems back to the capturer.
 6. Check the capturer's commits before anything is pushed, as step 6 does for the writer's:
-   `git -C <worktree> log --format='%h %s' origin/<branch>..HEAD` and `git -C <worktree> diff
-   --stat origin/<branch>..HEAD`. They should only swap images under `docs/<app>/img/` and the
-   links to them, and no subject or image may disclose a `(security)` gap. Then tell the writer
+   `git -C <worktree> log -p --format='%H%n%B' origin/<branch>..HEAD` for every message and
+   patch, and view each new image with `Read`. They should only swap images under
+   `docs/<app>/img/` and the links to them, and no message, link text or image may disclose a
+   `(security)` gap. Then tell the writer
    to push and refresh the PR body (phase 4 of its brief): the Screenshots section becomes
    before/after tables from `scripts/screenshot_table.py`, keeping any flagged screenshots that
    weren't recaptured, and the Risk & Review header notes the later commits weren't reviewed.
 7. Put each clone you checked out back on its original branch, and restart those resources.
+   First run `git -C <clone> status --porcelain` in each one. Prod mode's `npm install` can
+   rewrite a tracked `package-lock.json` at the tag, and the checkout then refuses to switch
+   branches. Those changes came from the build, not the user: say so, and ask before discarding
+   them with `git -C <clone> checkout -- <file>`. Never discard anything else.
 
 ## Pitfalls
 

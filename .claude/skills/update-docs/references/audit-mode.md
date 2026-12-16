@@ -125,13 +125,16 @@ Check every `![...](img/...)` reference in the guide.
    and at its tag, or with 0 files differing from it (step 1a's clone lines), as release mode
    step 8 requires. A view's templates matching the tag isn't enough: its component code, the
    shared UI library and the API also decide what it shows. Otherwise the capture may show
-   unreleased behavior. Ask the user once whether to check out the tags in the clean clones that need
-   it, as release mode step 8 does: delete each UI's `dist/` and restart its resource after the
-   checkout, and restore the clones at the end. Otherwise list those
-   screenshots as stale but not recaptured.
-3. Save a replacement to `/mnt/data/crucible/crucible-docs/plans/img/<same-filename>.png`.
+   unreleased behavior. Ask the user once whether to check out the tags in the clean clones that
+   need it, as release mode step 8 does, and restore the clones at the end. Clean clones at the
+   tag aren't enough either: the running UI may still serve a `dist/` built from `main`. Before
+   saving any replacement, rebuild every UI you'll capture (delete its `dist/` and restart its
+   resource, release mode step 8.3), whether or not you changed its checkout. If you can't,
+   list those screenshots as stale but not recaptured.
+3. Save a replacement to `/mnt/data/crucible/crucible-docs/plans/img/<app>/<same-filename>.png`.
+   The per-app folder matters: other guides have images with the same names.
    Match the original's framing: 1920x1080, the same view, the same dialogs or menus open.
-4. Don't overwrite anything in `docs/<app>/img/`. Replacements stay in `plans/img/` until the
+4. Don't overwrite anything in `docs/<app>/img/`. Replacements stay in `plans/img/<app>/` until the
    plan is approved.
 
 Flag references to images that don't exist.
@@ -147,14 +150,14 @@ create it if missing). The plan must contain:
 3. **Section-by-section edits.** For each one: the line numbers or heading, the replacement copy
    (not "update X"), and why, with the code citation at the tag.
 4. **Screenshot updates:** each stale image, its section, why it's stale, and the replacement's
-   path under `plans/img/` (or "not recaptured: view differs from the tag"). Broken image
+   path under `plans/img/<app>/` (or "not recaptured: view differs from the tag"). Broken image
    references too.
 5. **Docs or code?:** places where the code may not do what was intended, with citations for
    both sides.
 6. **Unreleased:** what the running app or `main` has that the tags don't, with the commit.
 7. **Flagged for verification:** claims you couldn't confirm.
 8. **Execution checklist:** every concrete edit, including "Replace `img/<file>.png` with
-   `plans/img/<file>.png`".
+   `plans/img/<app>/<file>.png`".
 9. **Out of scope:** what's deliberately left alone.
 
 When an old plan exists, check every section of it again. Keep what's still valid, drop what's
@@ -173,7 +176,7 @@ touches again before applying it. The user's own clone stays as it is.
 
 Apply the plan yourself with `Edit`: you have the guide in context, and the plan has the copy.
 Work through the execution checklist in order and change nothing the plan doesn't. For each
-approved screenshot, copy it from `plans/img/` into `docs/<app>/img/` under the next versioned
+approved screenshot, copy it from `plans/img/<app>/` into `docs/<app>/img/` under the next versioned
 name (`name.png` becomes `name-v2.png`, `name-v2.png` becomes `name-v3.png`), delete the old file,
 and update every link that resolves to it: `img/<name>` in `docs/<app>/`, `../<app>/img/<name>`
 elsewhere. Other guides often have their own image with the same name; leave their links alone.
@@ -214,10 +217,10 @@ both positions.
 - **Unreleased:** what's on `main` but not in a release, for a release-mode run later.
 
 Leave the plan in `plans/`. If the user wants a PR, use the crucible-pr skill, as a draft, with
-the "Docs or code?" list in the body (minus the security ones). Before pushing, check the
-commit subjects, the diff and the final body, Risk & Review included, for anything about those
-security gaps, and squash or reword unpushed commits that mention one: a pushed commit stays
-public.
+the "Docs or code?" list in the body (minus the security ones). Before pushing, check the PR
+title, the final body (Risk & Review included) and every commit's message and patch
+(`git log -p --format='%H%n%B' origin/main..HEAD`) for anything about those security gaps, and
+squash or reword unpushed commits that mention one: a pushed commit stays public.
 
 ## Typical discrepancies
 

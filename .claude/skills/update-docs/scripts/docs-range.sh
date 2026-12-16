@@ -11,7 +11,7 @@
 # Read-only, apart from fetching tags into the local clones and origin/main into the docs clone.
 #
 # Usage:
-#   docs-range.sh [--to <Repo>=<tag>]... [<target>...]
+#   docs-range.sh [--ignore-markers] [--to <Repo>=<tag>]... [<target>...]
 #
 # Targets (case-insensitive):
 #   all                         every app guide below
@@ -73,7 +73,7 @@ for a in "${APPS[@]}"; do
   for r in ${APP_REPOS[$a]}; do REPO_BY_LC[${r,,}]=$r; done
 done
 
-usage() { echo "usage: docs-range.sh [--to <Repo>=<tag>]... [all|<app>|<project>.api|<project>.ui|<Repo>]..." >&2; exit 2; }
+usage() { echo "usage: docs-range.sh [--ignore-markers] [--to <Repo>=<tag>]... [all|<app>|<project>.api|<project>.ui|<Repo>]..." >&2; exit 2; }
 
 declare -A want=() pin=(); ignore_markers=""
 add_repo() { want[$1]=1; }
@@ -123,7 +123,7 @@ clone_state() { # clone_state <repo> <tag>: the local clone against a release ta
   branch=$(git -C "$clone" rev-parse --abbrev-ref HEAD)
   if ! st=$(git -C "$clone" status --porcelain --untracked-files=normal) ||
      ! ndiff=$(git -C "$clone" diff --name-only "$tsha" HEAD); then
-    echo "  clone: $clone  ERROR reading its state; don't treat it as ready"; errors=$((errors + 1)); return
+    echo "  clone: $clone  ERROR reading its state; don't treat it as ready"; errors=$((errors + 1)); bump ERROR; return
   fi
   dirty=$(grep -vc '^??' <<<"$st"); untracked=$(grep -c '^??' <<<"$st")
   [[ -n $st ]] || dirty=0
@@ -189,8 +189,12 @@ for a in "${APPS[@]}"; do
       echo "$r: ERROR reading releases after 3 tries. Rerun: docs-range.sh $r"; errors=$((errors + 1)); bump ERROR; continue
     fi
     tags=$(cut -f1 <<<"$rel" | sed '/^$/d')
+    documented=""
+    [[ -n $marker ]] && documented=$(jq -r --arg r "$r" '.[$r] // empty' <<<"$marker")
     if [[ -z $tags ]]; then
-      if [[ -n ${pin[$r]:-} ]]; then
+      if [[ -n $documented ]]; then
+        echo "$r: ERROR the marker says $documented, but $r has no published application releases. Fix docs-releases/$a.json."; errors=$((errors + 1)); bump ERROR
+      elif [[ -n ${pin[$r]:-} ]]; then
         echo "$r: ERROR --to ${pin[$r]}, but $r has no published application releases"; errors=$((errors + 1)); bump ERROR
       else echo "$r: no application releases"; fi
       continue
@@ -200,8 +204,6 @@ for a in "${APPS[@]}"; do
     if ! grep -qxF "$target" <<<"$tags"; then
       echo "$r: ERROR --to $target is not a published application release (latest is $latest)"; errors=$((errors + 1)); bump ERROR; continue
     fi
-    documented=""
-    [[ -n $marker ]] && documented=$(jq -r --arg r "$r" '.[$r] // empty' <<<"$marker")
     if [[ -n $documented ]] && ! grep -qxF "$documented" <<<"$tags"; then
       echo "$r: ERROR the marker says $documented, which isn't a published application release (latest is $latest). Fix docs-releases/$a.json."
       errors=$((errors + 1)); bump ERROR; continue

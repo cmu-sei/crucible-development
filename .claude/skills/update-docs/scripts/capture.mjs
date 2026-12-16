@@ -72,12 +72,15 @@ const context = await browser.newContext({
 });
 const page = await context.newPage();
 
-let unsettled = false; // a spinner or progress bar was still showing after the wait
+// Loading indicators only: a determinate progress bar ("Answered 3 of 5") is content, not loading.
+const LOADING = 'mat-spinner, mat-progress-spinner[mode=indeterminate], mat-progress-bar[mode=indeterminate], mat-progress-bar[mode=query], .loading';
+let unsettled = false; // a loading indicator was still visible after the last wait
 async function settle() {
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-  // Wait out spinners and progress bars, if the app shows any.
-  await page.locator('mat-spinner, mat-progress-spinner, mat-progress-bar, .loading').first()
-    .waitFor({ state: 'hidden', timeout: 10000 }).catch(() => { unsettled = true; });
+  // Wait until no loading indicator is visible, checking every match, not just the first.
+  unsettled = false;
+  await page.waitForFunction(sel => ![...document.querySelectorAll(sel)].some(e => e.checkVisibility()),
+    LOADING, { timeout: 10000 }).catch(() => { unsettled = true; });
   await page.waitForTimeout(300);
 }
 
@@ -117,7 +120,6 @@ let failed = 0;
 for (const shot of spec.shots) {
   if (only && !only.has(shot.name)) continue;
   const file = path.join(outDir, shot.name);
-  unsettled = false;
   try {
     await page.setViewportSize({ ...defaultViewport, ...(shot.viewport || {}) });
     const url = /^https?:/.test(shot.url) ? shot.url : base + (shot.url.startsWith('/') ? '' : '/') + shot.url;
@@ -129,15 +131,21 @@ for (const shot of spec.shots) {
       const actions = Object.keys(s).filter(k => ['click', 'fill', 'press', 'wait', 'waitMs', 'eval'].includes(k));
       const extra = Object.keys(s).filter(k => !actions.includes(k) && !(k === 'value' && 'fill' in s));
       const v = s[actions[0]];
-      const valid = actions[0] === 'waitMs' ? Number.isFinite(v) && v >= 0 : typeof v === 'string' && v.trim() !== '';
+      const valid = (actions[0] === 'waitMs' ? Number.isFinite(v) && v >= 0 : typeof v === 'string' && v.trim() !== '') &&
+        (actions[0] !== 'fill' || typeof s.value === 'string');
       if (actions.length !== 1 || extra.length || !valid) throw new Error(`bad step ${JSON.stringify(s)}: use exactly one of click, fill (with value), press, wait, waitMs or eval, with a non-empty value`);
       switch (actions[0]) {
         case 'click': await page.locator(v).first().click({ timeout: 10000 }); break;
-        case 'fill': await page.locator(v).first().fill(String(s.value ?? ''), { timeout: 10000 }); break;
+        case 'fill': await page.locator(v).first().fill(s.value, { timeout: 10000 }); break;
         case 'press': await page.keyboard.press(v); break;
         case 'wait': await page.locator(v).first().waitFor({ timeout: 15000 }); break;
         case 'waitMs': await page.waitForTimeout(v); break;
-        case 'eval': await page.evaluate(v); break;
+        case 'eval': { // page.evaluate has no timeout of its own; a promise that never settles would hang the batch
+          let timer;
+          await Promise.race([page.evaluate(v), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('eval step timed out after 15s')), 15000); })])
+            .finally(() => clearTimeout(timer));
+          break;
+        }
       }
       await settle();
     }
@@ -147,7 +155,7 @@ for (const shot of spec.shots) {
     if (onKeycloak()) throw new Error('on the Keycloak login page, not the app');
     if (shot.element) await page.locator(shot.element).first().screenshot({ path: file, timeout: 10000 });
     else await page.screenshot({ path: file, fullPage: !!shot.fullPage });
-    console.log(JSON.stringify({ name: shot.name, ok: true, file, url: page.url(), ...(unsettled ? { warning: 'a spinner or progress bar was still showing; check the image' } : {}) }));
+    console.log(JSON.stringify({ name: shot.name, ok: true, file, url: page.url(), ...(unsettled ? { warning: 'a loading indicator was still visible; check the image' } : {}) }));
   } catch (e) {
     failed++;
     await page.screenshot({ path: file.replace(/(\.[^./]+)?$/, '.error.png') }).catch(() => {});

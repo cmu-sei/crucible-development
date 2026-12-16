@@ -14,7 +14,10 @@ the release or modified. Code merged after the tag isn't released.
   checks, options classes and seed data.
 - **The shared UI library** `@cmusei/crucible-common`: settings files, the landing background,
   theme, top bar and shared dialogs. It's at `/mnt/data/crucible/libraries/Crucible.Common.Ui`.
-  Read it at the version the UI's `package.json` pins at the tag; its tags are bare versions.
+  Read it at the version the UI's `package-lock.json` resolves at the tag (`git -C <clone> show
+  <tag>:package-lock.json | jq -r '.packages["node_modules/@cmusei/crucible-common"].version'`),
+  not the range in `package.json`; its tags are bare versions. A lockfile-only update can change
+  it while `package.json` stays the same.
 - **Deployment settings** (`settingsYaml`, `env`, chart values): `/mnt/data/crucible/helm-charts`,
   on `origin/main`. For a release create-releases just published, the chart change may still
   be on an open helm-charts PR: check `gh pr list -R cmu-sei/helm-charts` and read that branch.

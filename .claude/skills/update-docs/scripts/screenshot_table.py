@@ -42,7 +42,25 @@ def stem_key(path: str) -> str:
     return str(p.parent / VERSION.sub("", p.stem))
 
 
+def version(path: str) -> int:
+    """N for name-vN.png, 1 for an unversioned name.png."""
+    m = re.search(r"-v(\d+)$", Path(path).stem)
+    return int(m.group(1)) if m else 1
+
+
 LINK = re.compile(r"!\[([^\]]*)\]\(\s*<?([^)\s>]+)")
+
+
+def heading_before(lines):
+    """The last Markdown heading in lines, skipping '#' comment lines inside code fences."""
+    heading, fence = None, None
+    for l in lines:
+        m = re.match(r"^\s*(```|~~~)", l)
+        if m:
+            fence = None if fence == m.group(1) else (fence or m.group(1))
+        elif fence is None and re.match(r"^#{1,6} ", l):
+            heading = l.lstrip("#").strip()
+    return heading
 
 
 def reference(commit: str, path: str):
@@ -60,9 +78,7 @@ def reference(commit: str, path: str):
             target = m.group(2).split("#")[0]
             if os.path.normpath(os.path.join(os.path.dirname(md), target)) != os.path.normpath(path):
                 continue
-            lines = git("show", f"{commit}:{md}").splitlines()[: int(line)]
-            heading = next((l.lstrip("#").strip() for l in reversed(lines) if re.match(r"^#{1,6} ", l)), None)
-            return md, heading, m.group(1)
+            return md, heading_before(git("show", f"{commit}:{md}").splitlines()[: int(line)]), m.group(1)
     return None, None, None
 
 
@@ -92,12 +108,19 @@ def main() -> int:
         if status == "M":
             pairs.append((paths[0], paths[0]))
         elif status == "A":
-            added[stem_key(paths[0])] = paths[0]
+            added.setdefault(stem_key(paths[0]), []).append(paths[0])
         elif status == "D":
-            deleted[stem_key(paths[0])] = paths[0]
+            deleted.setdefault(stem_key(paths[0]), []).append(paths[0])
+    # Several files can share a key (x.png and a leftover x-v2.png): pair the newest of each side,
+    # and list the rest as new or removed.
     for key in sorted(set(added) & set(deleted)):
-        pairs.append((deleted.pop(key), added.pop(key)))
-    pairs += [(None, p) for p in sorted(added.values())] + [(p, None) for p in sorted(deleted.values())]
+        old = max(deleted[key], key=version)
+        new = max(added[key], key=version)
+        deleted[key].remove(old)
+        added[key].remove(new)
+        pairs.append((old, new))
+    pairs += [(None, p) for p in sorted(p for v in added.values() for p in v)]
+    pairs += [(p, None) for p in sorted(p for v in deleted.values() for p in v)]
     if not pairs:
         return 0
 

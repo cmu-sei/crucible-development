@@ -47,8 +47,9 @@ get a message for phase B.
    screens, buttons, fields, labels, steps, permissions, settings, and behavior a procedure
    relies on. Drop refactors, CI, tests, and dependency bumps that only affect the build. Don't
    drop a bump of a library that renders UI or decides behavior, above all
-   `@cmusei/crucible-common`: compare that library at the two pinned versions
-   (`git -C /mnt/data/crucible/libraries/Crucible.Common.Ui fetch --tags origin`, then
+   `@cmusei/crucible-common`, including a lockfile-only update: compare that library at the
+   versions the two releases resolve in `package-lock.json` (see evidence.md;
+   `git -C /mnt/data/crucible/libraries/Crucible.Common.Ui fetch --tags origin`, then
    `git -C /mnt/data/crucible/libraries/Crucible.Common.Ui diff <old> <new>`) and keep what users
    would see.
 3. Report one line per change you kept, with its code evidence (`<Repo>@<tag>:<path>:<line>`),
