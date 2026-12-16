@@ -580,7 +580,15 @@ out=$(run 'state_init; check_state_target setup; verify_sha256() { :; }; seed_ub
 [[ "$out" == *DONE* && "$out" == *"is a template from an older setup"* ]] && ! grep -qE '^(import.ovf|vm.power)' "$FAKE/log" ||
     fail "an old Ubuntu template was not left alone with a warning: $out"
 rm -f "$FAKE/crucible-test-xyz-ubuntu.config.template"
-pass "a failed Ubuntu import only warns, and a template left by an older setup is not powered on"
+reset_fake; mkdir -p "$WORK/ova"; rm -f "$WORK/ova"/*; echo disk > "$WORK/ova/u.vmdk"; tar -cf "$WORK/cache/ubuntu-24.04-server-cloudimg-amd64.ova" -C "$WORK/ova" u.vmdk
+out=$(run 'state_init; check_state_target setup; verify_sha256() { :; }; seed_ubuntu; echo DONE') || true
+[[ "$out" == *DONE* && "$out" == *"does not hold one OVF descriptor"* ]] && ! grep -q '^import.ovf' "$FAKE/log" || fail "an OVA without a descriptor did not warn and skip: $out"
+reset_fake; for v in tinycore ubuntu; do touch "$FAKE/vm-crucible-test-xyz-$v"; echo "4230CCCC-0000-0000-0000-00000000000${#v}" > "$FAKE/crucible-test-xyz-$v.config.uuid"; done
+echo true > "$FAKE/crucible-test-xyz-ubuntu.config.template"
+out=$(run 'state_init; get_token() { :; }; ensure_view() { VIEW_ID=v; }; ensure_team() { :; }; ensure_vm_app() { :; }; register_vm() { echo "REG $1"; }; register_player')
+[[ "$out" == *"REG crucible-test-xyz-tinycore"* && "$out" != *"REG crucible-test-xyz-ubuntu"* ]] || fail "an old Ubuntu template was registered in Player: $out"
+rm -f "$FAKE/crucible-test-xyz-ubuntu.config.template"
+pass "a failed Ubuntu import or an OVA without a descriptor only warns, and a template left by an older setup is neither powered on nor registered"
 
 reset_fake; for v in tinycore ubuntu; do touch "$FAKE/vm-crucible-test-xyz-$v"; echo "4230CCCC-0000-0000-0000-00000000000${#v}" > "$FAKE/crucible-test-xyz-$v.config.uuid"; done
 out=$(run 'state_init; get_token() { :; }; ensure_view() { VIEW_ID=v; }; ensure_team() { :; }; ensure_vm_app() { :; }; register_vm() { echo "REG $1 $2"; }; register_player')
@@ -689,10 +697,16 @@ out=$(run 'cmd_profile') || fail "profile with the proxy only in the profile fai
 grep -qxF HTTPS_PROXY=socks5://gw2.example:1080 "$PROFILE/player-vm-api.conf" || fail "profile dropped the profile's proxy when SDDC_HOST_PROXY is unset"
 out=$(SDDC_HOST_PROXY='gw.example:1080' run 'cmd_profile; echo DONE') || true
 [[ "$out" != *DONE* && "$out" == *"scheme://host:port"* ]] || fail "profile took a host proxy without a scheme: $out"
+out=$(SDDC_HOST_PROXY='' run 'cmd_profile') || fail "profile clearing the host proxy failed: $out"
+grep -qx 'HTTPS_PROXY=' "$PROFILE/player-vm-api.conf" || fail "SDDC_HOST_PROXY='' did not clear the saved proxy: $(cat "$PROFILE/player-vm-api.conf")"
+out=$(SDDC_HOST_PROXY=socks5h://gw3.example:1080 run 'cmd_profile') || fail "profile with a socks5h proxy failed: $out"
+grep -qxF HTTPS_PROXY=socks5://gw3.example:1080 "$PROFILE/player-vm-api.conf" || fail "a socks5h proxy was not written as socks5, which .NET reads: $(cat "$PROFILE/player-vm-api.conf")"
+out=$(SDDC_HOST_PROXY=https://gw.example:443 run 'cmd_profile; echo DONE') || true
+[[ "$out" != *DONE* ]] || fail "profile took an https:// proxy, which .NET does not read: $out"
 profile_files
 out=$(SDDC_CONSOLE_HOST=proxy.example run 'cmd_profile') || fail "profile without a host proxy failed: $out"
 grep -q PROXY "$PROFILE/player-vm-api.conf" && fail "profile wrote a proxy no one gave: $(cat "$PROFILE/player-vm-api.conf")"
-pass "profile writes an optional ESXi host proxy to player-vm-api.conf only, keeps a set NO_PROXY and the profile's proxy, and refuses one without a scheme"
+pass "profile writes an optional ESXi host proxy to player-vm-api.conf only, keeps a set NO_PROXY and the profile's proxy, clears it when given empty, writes socks5h as socks5, and refuses schemes .NET ignores"
 
 hosts_stub='vc_read() { [[ "$1 $2 $3 $4" == "ls -t HostSystem /DC/host/Cl" ]] && printf "/DC/host/Cl/esx1\n/DC/host/Cl/esx2\n"; }'
 out=$(run "$hosts_stub"'; curl() { printf "%s\n" "$*" >> "$FAKE/log"; printf 200; }; FAILS=0; check_esxi_reach; echo "fails=$FAILS"')

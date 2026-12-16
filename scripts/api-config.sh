@@ -316,9 +316,21 @@ api_configure_sddc() {
     API_LAST_POOL=''
     API_NO_TOGGLE=1 API_DEFAULT_VC_USER='' API_DEFAULT_DATASTORE=WorkloadDatastore \
         API_DEFAULT_POOL=${SDDC_POOL:-$default} api_configure vsphere "$profile"
-    pool=${API_LAST_POOL:-${SDDC_POOL:-$default}}
-    SDDC_DEV_ID=$id SDDC_POOL=$pool bash "$API_SCRIPT_DIR/setup-crucible-sddc.sh" profile "$profile" ||
+    # the pool typed now, else SDDC_POOL, else the one a kept profile already has, else the default
+    pool=${API_LAST_POOL:-${SDDC_POOL:-}}
+    if [[ -z $pool ]]; then
+        pool=$(sed -n 's/^Pod__PoolPath=//p' "$API_CONFIG_ROOT/local/$profile/topomojo.conf" 2>/dev/null | tail -1)
+        [[ -n $pool && $pool != *'<'* ]] || pool=$default
+    fi
+    if ! SDDC_DEV_ID=$id SDDC_POOL=$pool bash "$API_SCRIPT_DIR/setup-crucible-sddc.sh" profile "$profile"; then
+        # A regenerated profile may already be selected, and now lacks its sandbox settings: stop the AppHost from
+        # loading it until profile succeeds.
+        if api_settings profiles | jq -e --arg p "$profile" '.profile == $p or any(.apps[]; . == $p)' >/dev/null; then
+            api_toggle remove
+            printf 'API profiles are disabled, because %s was selected and lacks its sandbox settings.\n' "$profile"
+        fi
         api_die "The SDDC settings were not all written, and the profile is not selected; fix the error above, then run: SDDC_DEV_ID=$id SDDC_POOL=$pool ./scripts/setup-crucible-sddc.sh profile $profile, then select it with ./scripts/configure-hypervisors.sh"
+    fi
     api_toggle "$profile"
     # setup-crucible-sddc.sh reads the pool from SDDC_POOL, not the profile
     [[ $pool == "$default" ]] || printf 'Your pool is not the default: export SDDC_POOL=%s before every setup-crucible-sddc.sh run.\n' "$pool"

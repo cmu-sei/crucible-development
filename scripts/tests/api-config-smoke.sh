@@ -152,4 +152,13 @@ printf 'abc\nvc.test\ndev@sddc.test\nfake-password\n\n\n' |
     SDDC_CONSOLE_HOST='proxy.test/x' guided sddc --profile lab > "$log" 2>&1 && fail 'sddc setup took a bad console proxy'
 if jq -e '.launch.ApiConfig.Profile == "lab"' "$app/appsettings.Development.json" >/dev/null 2>&1; then fail 'sddc selected a profile whose sandbox settings failed'; fi
 grep -Fq 'the profile is not selected' "$log" || fail "sddc did not say the profile is not selected: $(cat "$log")"
-printf 'PASS: sddc keeps a typed pool, and leaves the profile unselected when its sandbox settings fail\n'
+# keep: the profile's own pool stays; regenerate that fails: a selected profile is no longer loaded
+fixture
+printf 'abc\nvc.test\ndev@sddc.test\nfake-password\n\nDC/Cl/MyPool\n' | SDDC_CONSOLE_HOST=proxy.test guided sddc --profile lab > "$log" 2>&1 || fail "sddc setup failed: $(cat "$log")"
+printf 'abc\nkeep\n' | SDDC_CONSOLE_HOST=proxy.test guided sddc --profile lab > "$log" 2>&1 || fail "sddc keep failed: $(cat "$log")"
+equal "$(conf_value "$config/local/lab/topomojo.conf" Pod__PoolPath)" DC/Cl/MyPool 'keep replaced the profile pool with the default'
+printf 'abc\nregenerate\nvc.test\ndev@sddc.test\nfake-password\n\n\n' |
+    SDDC_CONSOLE_HOST='proxy.test/x' guided sddc --profile lab > "$log" 2>&1 && fail 'a regenerate with a bad console proxy succeeded'
+if jq -e '.launch.ApiConfig.Profile == "lab" and .launch.ApiConfig.Enabled == true' "$app/appsettings.Development.json" >/dev/null 2>&1; then fail "a failed regenerate left the profile loaded: $(cat "$app/appsettings.Development.json")"; fi
+grep -Fq 'API profiles are disabled' "$log" || fail "a failed regenerate did not say profiles are disabled: $(cat "$log")"
+printf 'PASS: sddc keeps a typed pool and a kept profile pool, and leaves no profile loaded when its sandbox settings fail\n'

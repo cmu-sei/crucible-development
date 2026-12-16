@@ -638,8 +638,10 @@ host_proxy() {
             asked=1
         fi
     fi
-    [[ -z "$p" || "$p" =~ ^(socks5h?|socks4a?|https?)://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}/?$ ]] ||
-        die "the host proxy must be scheme://host:port (socks5, socks4, http or https), got '$p'"
+    # .NET's socks5 already hands host names to the proxy, and it ignores a socks5h:// HTTPS_PROXY, so socks5h becomes socks5
+    [[ "$p" == socks5h://* ]] && { p="socks5://${p#socks5h://}"; printf '  note  writing the proxy as %s: .NET reads socks5, which resolves names on the far side like socks5h\n' "$p"; }
+    [[ -z "$p" || "$p" =~ ^(socks5|socks4a?|http)://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}/?$ ]] ||
+        die "the host proxy must be scheme://host:port with socks5, socks4, socks4a or http (what .NET reads), got '$p'"
     [[ $asked -eq 0 || -n "$p" ]] || printf '  none  no host proxy; set SDDC_HOST_PROXY later if the ESXi hosts are not reachable from here\n'
     HOST_PROXY=$p
 }
@@ -669,11 +671,14 @@ cmd_profile() {
     profile_set "$pvm" RewriteHost__RewriteHost true
     profile_set "$pvm" RewriteHost__RewriteHostUrl "$CONSOLE_HOST"
     profile_set "$pvm" RewriteHost__RewriteHostQueryParam vmhost
-    # .NET reads HTTPS_PROXY for every https call player-vm-api makes; local services (Keycloak) stay direct. With no
-    # proxy, any already in the profile stays: this command only adds settings.
+    # .NET reads HTTPS_PROXY for every https call player-vm-api makes; local services (Keycloak) stay direct. A proxy
+    # already in the profile stays unless SDDC_HOST_PROXY is set, to a new one or to empty for none.
     if [[ -n "$HOST_PROXY" ]]; then
         profile_set "$pvm" HTTPS_PROXY "$HOST_PROXY"
         profile_set "$pvm" NO_PROXY localhost,127.0.0.1 keep
+    elif [[ -n "${SDDC_HOST_PROXY+x}" && -n "$(conf_get "$pvm" HTTPS_PROXY)" ]]; then
+        # SDDC_HOST_PROXY set to empty clears a saved proxy; an empty HTTPS_PROXY means none to .NET and govc
+        profile_set "$pvm" HTTPS_PROXY ""
     fi
     profile_set "$topo" Pod__TicketUrlHandler querystring keep
     profile_set "$topo" Core__ConsoleHost "$CONSOLE_HOST"
@@ -852,9 +857,9 @@ seed_ubuntu() {
             tar -xf "$ova" -C "$dir" || { warn "could not unpack $UBUNTU_OVA; skipped $NAME_UBUNTU"; return 0; }
             # the manifest no longer matches once the descriptor is edited, and govc checks it when present
             rm -f "$dir"/*.mf
-            local orig; orig=$(ls "$dir"/*.ovf)
-            [[ $(wc -l <<< "$orig") == 1 ]] || { warn "$UBUNTU_OVA does not hold one OVF descriptor; skipped $NAME_UBUNTU"; return 0; }
-            drop_ovf_nic "$orig" > "$ovf" && rm -f "$orig"
+            local -a found; mapfile -t found < <(compgen -G "$dir/*.ovf" || true)
+            [[ ${#found[@]} -eq 1 ]] || { warn "$UBUNTU_OVA does not hold one OVF descriptor; skipped $NAME_UBUNTU"; return 0; }
+            drop_ovf_nic "${found[0]}" > "$ovf" && rm -f "${found[0]}"
             ud=$(printf '#cloud-config\nchpasswd:\n  expire: false\n  users:\n    - {name: %s, password: %s, type: text}\n' \
                 "$UBUNTU_USER" "$UBUNTU_PASSWORD" | base64 -w0)
             govc_run import.spec "$ovf" | jq --arg n "$NAME_UBUNTU" --arg ud "$ud" '.NetworkMapping = [] | .PowerOn = false
@@ -1020,6 +1025,8 @@ register_player() {
         if [[ "$name" != "$NAME_TINYCORE" ]]; then
             [[ "$name" != "$NAME_DEBIAN" || "$SDDC_DEBIAN" != 0 ]] || continue
             [[ $DRY_RUN -eq 1 ]] || vm_exists "$name" || continue
+            # an Ubuntu template left by an older setup can't run or show a console; seed_ubuntu already warned
+            [[ "$name" != "$NAME_UBUNTU" || $DRY_RUN -eq 1 || "$(vm_prop "$name" config.template)" != true ]] || continue
         fi
         uuid=$(vm_uuid "$name")
         if [[ -n "$uuid" ]]; then register_vm "$name" "$uuid"
