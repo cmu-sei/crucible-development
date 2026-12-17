@@ -156,8 +156,34 @@ builds a sandbox for each developer. Set `SDDC_DEV_ID` to your initials, or any 
 lowercase letters; every name the script uses on the SDDC carries it, so developers sharing an SDDC
 don't share a sandbox. When it isn't set, the script reads it from the profile's state file.
 
+Make the profile with the `sddc` guided setup:
+
+```bash
+./scripts/configure-hypervisors.sh sddc --profile <profile>
+```
+
+It asks for your id, then the vSphere questions, with the sandbox pool and
+`WorkloadDatastore` as defaults. Enter your own vCenter login. Then it runs
+`setup-crucible-sddc.sh profile`, which writes the settings in the table below and the
+console proxy, and selects the profile. The console proxy is the host that relays ESXi
+consoles. Ask the team for it, and set it in `SDDC_CONSOLE_HOST` to skip the prompt. To
+fix an existing profile, run `SDDC_DEV_ID=abc ./scripts/setup-crucible-sddc.sh profile <profile>`.
+It prints each change, backs up each file it changes as `<file>.bak-<time>`, and keeps
+NSX values that are already set. Restart the AppHost after either one.
+
+Player VM API sends guest file transfers, such as task scripts and their output, straight
+to the ESXi host that runs the VM. On an SDDC those hosts are on a private network, so
+from a laptop they can only be reached through a proxy, such as a SOCKS tunnel. The
+profile command asks for that proxy (blank for none), or takes it from `SDDC_HOST_PROXY`,
+for example `socks5://host.docker.internal:1080`. Use `socks5://` or `http://`, the schemes
+both govc and Player VM API read. It writes `HTTPS_PROXY`, plus
+`NO_PROXY=localhost,127.0.0.1` when `NO_PROXY` isn't set, into `player-vm-api.conf`.
+Add any other host Player VM API must reach directly, such as a Proxmox host, to
+`NO_PROXY`. Preflight checks that every ESXi host in the sandbox cluster answers on 443.
+
 ```bash
 export SDDC_DEV_ID=abc
+./scripts/setup-crucible-sddc.sh profile <profile>     # writes the sandbox settings into an existing profile
 ./scripts/setup-crucible-sddc.sh preflight <profile>   # checks only
 ./scripts/setup-crucible-sddc.sh setup <profile>       # folders, seed VMs, Player view, TopoMojo workspace
 ./scripts/setup-crucible-sddc.sh status <profile>      # console handshake per VM
@@ -204,13 +230,24 @@ and all its disks are in its own folder.
 
 Setup also adds a TopoMojo workspace, `crucible-test-<id> SDDC lab (<profile>)`, that links a
 stock template, `crucible-test-<id>-tinycore-topomojo-<profile>`, and a Player view,
-`SDDC Console Test (<id>, <profile>)`. The template boots the TinyCore ISO with
+`SDDC Console Test (<id>, <profile>)`, with a Virtual Machines app on its Admin team. The template boots the TinyCore ISO with
 no disk and no network, so launching the workspace deploys one VM into the sandbox pool
 without needing TopoMojo's NSX settings. Use the workspace id that `status` prints for a
 Moodle `mod_topomojo` activity. Setup copies the ISO into TopoMojo's public ISO folder,
 `<SDDC_DS_DIR>/topomojo/00000000-0000-0000-0000-000000000000`, and `clean` leaves that
 copy. `clean` deletes the workspace, with its gamespace VMs, and then the template, but only
 the ones this machine's setup created and only while they keep their names.
+
+The seed VMs, all in the Player view:
+
+| VM | For |
+|----|-----|
+| `crucible-test-<id>-tinycore` | quick console and deploy tests |
+| `crucible-test-<id>-debian` | a Debian 13 live Xfce desktop, for console mouse and display tests (`SDDC_DEBIAN=0` skips it) |
+| `crucible-test-<id>-ubuntu` | the Ubuntu 24.04 cloud image with VMware Tools, for Player VM API tasks: guest commands and file transfers log in as `ubuntu` / `password` about a minute after boot |
+
+Ubuntu has no network, and its disk is streamed to an ESXi host, so it needs the same host
+access as file transfers (see the proxy above); without it, setup warns and skips it.
 
 Two machines that use the same `SDDC_DEV_ID` share that developer's sandbox. Only the
 machine whose setup created a VM can remove it; setup on the other uses it and warns.

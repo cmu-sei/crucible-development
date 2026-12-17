@@ -16,6 +16,7 @@ FAKE="$WORK/fake"; mkdir -p "$FAKE/bin"
 cat > "$FAKE/bin/govc" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE/log"
+[[ -z "${HTTPS_PROXY:-}" ]] || printf '%s proxy=%s no=%s\n' "$1" "$HTTPS_PROXY" "${NO_PROXY:-}" >> "$FAKE/proxy.log"
 cmd=$1; shift
 last=${*: -1}; name=${last##*/}
 case "$cmd" in
@@ -32,8 +33,11 @@ case "$cmd" in
     datastore.rm) rc=${FAKE_RM_RC:-0}; [[ $rc == 0 ]] && rm -f "$FAKE/ds/$3"; exit "$rc" ;;
     datastore.ls) [[ -n "${FAKE_LS_ERR:-}" ]] && { echo "govc: connection refused" >&2; exit 1; }
         [[ -e "$FAKE/ds/$3" ]] && { echo "${3##*/}"; exit 0; }; echo "govc: file [ds] $3 was not found" >&2; exit 1 ;;
-    import.spec) echo '{}' ;;
-    import.ova) exit 1 ;;
+    import.spec) cp "$1" "$FAKE/imported.ovf" 2>/dev/null
+        echo '{"NetworkMapping":[{"Name":"VM Network","Network":""}],"PropertyMapping":[{"Key":"instance-id","Value":"id-ovf"},{"Key":"hostname","Value":"ubuntuguest"},{"Key":"user-data","Value":""},{"Key":"password","Value":""}],"PowerOn":true}' ;;
+    import.ovf) [[ -n "${FAKE_IMPORT_FAIL:-}" ]] && exit 1
+        n=""; p=""; for a in "$@"; do [[ "$p" == -name ]] && n=$a; p=$a; done
+        touch "$FAKE/vm-$n"; echo "4230BBBB-0000-0000-0000-000000000001" > "$FAKE/$n.config.uuid"; exit 0 ;;
     *) echo "fake govc: unexpected $cmd" >&2; exit 2 ;;
 esac
 EOF
@@ -46,14 +50,14 @@ printf 'Vsphere__Hosts__0__Address=vc1\nVsphere__Hosts__0__DsName=ds\nVsphere__H
 
 # run <body>: source the script in a subshell with test settings, then run the body. Prints output; returns its status.
 run() {
-    ( SDDC_POOL="${POOL:-DC/Cl/Pool}"; SDDC_DEV_ID="${DEV-xyz}"
+    ( SDDC_POOL="${POOL:-DC/Cl/Pool}"; SDDC_DEV_ID="${DEV-xyz}"; SDDC_DEBIAN="${DEBIAN:-0}"   # Debian's tests turn it on
       # shellcheck source=/dev/null
       source "$SCRIPT"
       ENV_NAME=t; PROFILE_DIR="$PROFILE"; STATE_FILE="$WORK/state.json"; VIEW_NAME=v; CACHE_DIR="$WORK/cache"
       [[ -z "$SDDC_DEV_ID" ]] || set_sandbox_names
       ASSUME_YES=${YES:-1}   # the clean tests answer yes; the prompt tests set YES=0
       get_token() { :; }; get_topo_token() { :; }; try_topo_token() { :; }; TOPO_WORKSPACE_NAME=w; api_write() { printf 'api %s %s\n' "$1" "$2" >> "$FAKE/log"; API_CODE=204; API_BODY='{}'; }
-      load_vcenter
+      [[ -n "${NO_LOAD:-}" ]] || load_vcenter
       eval "$1" ) 2>&1
 }
 
@@ -510,5 +514,217 @@ reset_fake; state "$S"; out=$(run 'warn_state_dev'); [[ -z "$out" ]] || fail "wa
 topo ""; sed -i "s/^Core__Tenant=.*/Core__Tenant=mojotst/" "$PROFILE/topomojo.conf"; out=$(run 'check_topomojo_profile' || true); [[ "$out" == *"set Core__Tenant=mojoxyzz"* ]] || fail "the tenant failure doesn't give the line to set: $out"
 topo ""
 pass "the view and workspace names carry the id, status and preflight warn about a state made with another id, and a wrong tenant names the fix"
+
+# ---------------------------------------------------------------- Debian desktop
+DEB=debian-live-13.8.0-amd64-xfce.iso
+deb_sums() { printf '%s  debian-live-13.8.0-amd64-lxqt.iso\n%s *%s\n%s  %s.contents\n' aaa "$(printf deb | sha256sum | awk '{print $1}')" "$DEB" bbb "$DEB"; }
+reset_fake
+out=$(DEBIAN=1 run 'state_init; check_state_target setup; curl() { deb_sums; }; fetch() { printf deb > "$2"; }; seed_debian') || fail "seeding Debian failed: $out"
+grep -qE "^datastore.upload .* crucible-dev-xyz/caster/iso/$DEB$" "$FAKE/log" || fail "the Xfce ISO named in SHA256SUMS was not uploaded to the sandbox: $(cat "$FAKE/log")"
+grep -qE "^vm.create .*-c 2 -m 2048 -g debian11_64Guest .*\[ds\] crucible-dev-xyz/caster/iso/$DEB crucible-test-xyz-debian$" "$FAKE/log" || fail "the Debian VM was not made in the sandbox from that ISO: $(cat "$FAKE/log")"
+jq -e --arg p "crucible-dev-xyz/caster/iso/$DEB" '(.files | index($p)) and any(.vms[]; .name == "crucible-test-xyz-debian" and .uuid)' "$WORK/state.json" >/dev/null || fail "the Debian ISO and VM were not recorded for clean: $(cat "$WORK/state.json")"
+reset_fake
+out=$(DEBIAN=1 run 'state_init; check_state_target setup; curl() { printf "aaa  debian-live-13.8.0-amd64-lxqt.iso\n"; }; seed_debian; echo DONE') || fail "a missing Debian ISO stopped setup: $out"
+[[ "$out" == *DONE* && "$out" == *"skipped crucible-test-xyz-debian"* ]] && ! grep -q '^vm.create' "$FAKE/log" || fail "with no Xfce ISO listed, Debian was not skipped with a warning: $out"
+reset_fake; mkdir -p "$WORK/cache"; echo iso > "$WORK/cache/TinyCore-15.0.iso"
+out=$(run 'state_init; check_state_target setup; verify_pinned_sha256() { :; }; fetch() { :; }; seed_debian() { echo SEEDED; }; build_sandbox' || true)
+[[ "$out" != *SEEDED* ]] || fail "SDDC_DEBIAN=0 still seeded Debian"
+reset_fake; touch "$FAKE/vm-crucible-test-xyz-debian"
+out=$(DEBIAN=1 run 'state_init; check_state_target setup; curl() { echo CURL; }; fetch() { echo FETCH; }; seed_debian') || fail "an existing Debian VM failed seeding: $out"
+[[ "$out" != *CURL* && "$out" != *FETCH* && "$out" == *"crucible-test-xyz-debian ready"* ]] && ! grep -qE '^(datastore.upload|vm.create)' "$FAKE/log" ||
+    fail "an existing Debian VM still looked up, downloaded or uploaded an ISO: $out $(cat "$FAKE/log")"
+out=$(run "curl() { printf '%s\n' \"\$*\"; }; fetch http://x/big.iso '$WORK/cache/big.iso'")  || true
+[[ "$out" == *"-C -"* && "$out" == *"--speed-limit"* && "$out" != *" -m "* ]] || fail "downloads are not resumable, or still have a total time limit: $out"
+pass "setup seeds a Debian live Xfce VM from the ISO SHA256SUMS names, leaves an existing VM's ISO alone, resumes downloads, records it for clean, skips it with a warning when none is listed, and SDDC_DEBIAN=0 skips it"
+
+# ---------------------------------------------------------------- Ubuntu
+# a small OVF like the cloud image's: a network section, a disk Item and an Ethernet Item
+ovf_sample() { printf '%s\n' '<Envelope>' '  <NetworkSection>' '    <Network ovf:name="VM Network"/>' '  </NetworkSection>' \
+    '  <VirtualHardwareSection ovf:transport="iso">' '      <Item>' '        <rasd:ResourceType>17</rasd:ResourceType>' '      </Item>' \
+    '      <Item ovf:required="false">' '        <rasd:Connection>VM Network</rasd:Connection>' '        <rasd:ResourceType>10</rasd:ResourceType>' \
+    '      </Item>' '  </VirtualHardwareSection>' '</Envelope>'; }
+ovf_sample > "$WORK/s.ovf"
+out=$(run "drop_ovf_nic '$WORK/s.ovf'")
+[[ "$out" != *NetworkSection* && "$out" != *"ResourceType>10<"* && "$out" == *"ResourceType>17<"* && "$out" == *"</VirtualHardwareSection>"* ]] ||
+    fail "drop_ovf_nic did not drop only the network section and the Ethernet Item: $out"
+pass "the OVF loses its network section and Ethernet Item, and keeps every other Item"
+
+# a cached OVA holding that descriptor, a manifest and a disk
+ubuntu_ova() { mkdir -p "$WORK/ova" "$WORK/cache"; ovf_sample > "$WORK/ova/u.ovf"; echo sums > "$WORK/ova/u.mf"; echo disk > "$WORK/ova/u.vmdk"
+    tar -cf "$WORK/cache/ubuntu-24.04-server-cloudimg-amd64.ova" -C "$WORK/ova" u.ovf u.mf u.vmdk; }
+reset_fake; ubuntu_ova; rm -f "$FAKE/proxy.log"
+printf 'HTTPS_PROXY=socks5://gw.example:1080\nNO_PROXY=localhost\n' >> "$PROFILE/player-vm-api.conf"
+out=$(run 'state_init; check_state_target setup; verify_sha256() { :; }; seed_ubuntu') || fail "seeding Ubuntu failed: $out"
+opts="$WORK/cache/ubuntu-import-options.json"
+jq -e '.NetworkMapping == [] and .PowerOn == false and .MarkAsTemplate == false and .Name == "crucible-test-xyz-ubuntu"
+    and (.PropertyMapping[] | select(.Key == "hostname") | .Value) == "crucible-test-xyz-ubuntu"' "$opts" >/dev/null || fail "the import options are wrong: $(cat "$opts")"
+ud=$(jq -r '.PropertyMapping[] | select(.Key == "user-data") | .Value' "$opts" | base64 -d)
+[[ "$ud" == "#cloud-config"* && "$ud" == *"expire: false"* && "$ud" == *"{name: ubuntu, password: password, type: text}"* ]] || fail "the cloud-init user-data does not set a lasting login: $ud"
+grep -q NetworkSection "$FAKE/imported.ovf" && fail "the imported OVF still has its network"
+[[ ! -e "$WORK/cache/ubuntu-ovf/u.mf" && ! -e "$WORK/cache/ubuntu-ovf/u.ovf" && -e "$WORK/cache/ubuntu-ovf/u.vmdk" ]] || fail "the manifest or the original descriptor was kept: $(ls "$WORK/cache/ubuntu-ovf")"
+grep -qE "^import.ovf -options $opts -pool /DC/host/Cl/Resources/Pool -ds ds -folder /SDDC-Datacenter/vm/Workloads/crucible-dev-xyz -name crucible-test-xyz-ubuntu $WORK/cache/ubuntu-ovf/ubuntu.ovf$" "$FAKE/log" ||
+    fail "Ubuntu was not imported into the sandbox: $(cat "$FAKE/log")"
+grep -q '^vm.power -on /SDDC-Datacenter/vm/Workloads/crucible-dev-xyz/crucible-test-xyz-ubuntu' "$FAKE/log" || fail "Ubuntu was not powered on: $(cat "$FAKE/log")"
+grep -q 'markastemplate' "$FAKE/log" && fail "Ubuntu was still marked as a template"
+jq -e 'any(.vms[]; .name == "crucible-test-xyz-ubuntu" and .uuid)' "$WORK/state.json" >/dev/null || fail "Ubuntu was not recorded for clean: $(cat "$WORK/state.json")"
+grep -q '^import.ovf proxy=socks5://gw.example:1080 no=localhost$' "$FAKE/proxy.log" || fail "the disk import did not go through the profile's proxy: $(cat "$FAKE/proxy.log" 2>/dev/null)"
+sed -i '/PROXY=/d' "$PROFILE/player-vm-api.conf"
+pass "setup imports Ubuntu without its NIC, with a cloud-init login that doesn't expire, through the profile's proxy, powers it on and records it"
+
+reset_fake; ubuntu_ova
+out=$(FAKE_IMPORT_FAIL=1 run 'state_init; check_state_target setup; verify_sha256() { :; }; seed_ubuntu; echo DONE') || true
+[[ "$out" == *DONE* && "$out" == *"crucible-test-xyz-ubuntu was not imported"*SDDC_HOST_PROXY* ]] && ! grep -q '^vm.power' "$FAKE/log" ||
+    fail "a failed Ubuntu import did not warn and skip: $out"
+reset_fake; ubuntu_ova; touch "$FAKE/vm-crucible-test-xyz-ubuntu"; echo true > "$FAKE/crucible-test-xyz-ubuntu.config.template"
+out=$(run 'state_init; check_state_target setup; verify_sha256() { :; }; seed_ubuntu; echo DONE') || true
+[[ "$out" == *DONE* && "$out" == *"is a template from an older setup"* ]] && ! grep -qE '^(import.ovf|vm.power)' "$FAKE/log" ||
+    fail "an old Ubuntu template was not left alone with a warning: $out"
+rm -f "$FAKE/crucible-test-xyz-ubuntu.config.template"
+reset_fake; mkdir -p "$WORK/ova"; rm -f "$WORK/ova"/*; echo disk > "$WORK/ova/u.vmdk"; tar -cf "$WORK/cache/ubuntu-24.04-server-cloudimg-amd64.ova" -C "$WORK/ova" u.vmdk
+out=$(run 'state_init; check_state_target setup; verify_sha256() { :; }; seed_ubuntu; echo DONE') || true
+[[ "$out" == *DONE* && "$out" == *"does not hold one OVF descriptor"* ]] && ! grep -q '^import.ovf' "$FAKE/log" || fail "an OVA without a descriptor did not warn and skip: $out"
+reset_fake; for v in tinycore ubuntu; do touch "$FAKE/vm-crucible-test-xyz-$v"; echo "4230CCCC-0000-0000-0000-00000000000${#v}" > "$FAKE/crucible-test-xyz-$v.config.uuid"; done
+echo true > "$FAKE/crucible-test-xyz-ubuntu.config.template"
+out=$(run 'state_init; get_token() { :; }; ensure_view() { VIEW_ID=v; }; ensure_team() { :; }; ensure_vm_app() { :; }; register_vm() { echo "REG $1"; }; register_player')
+[[ "$out" == *"REG crucible-test-xyz-tinycore"* && "$out" != *"REG crucible-test-xyz-ubuntu"* ]] || fail "an old Ubuntu template was registered in Player: $out"
+rm -f "$FAKE/crucible-test-xyz-ubuntu.config.template"
+pass "a failed Ubuntu import or an OVA without a descriptor only warns, and a template left by an older setup is neither powered on nor registered"
+
+reset_fake; for v in tinycore ubuntu; do touch "$FAKE/vm-crucible-test-xyz-$v"; echo "4230CCCC-0000-0000-0000-00000000000${#v}" > "$FAKE/crucible-test-xyz-$v.config.uuid"; done
+out=$(run 'state_init; get_token() { :; }; ensure_view() { VIEW_ID=v; }; ensure_team() { :; }; ensure_vm_app() { :; }; register_vm() { echo "REG $1 $2"; }; register_player')
+[[ "$out" == *"REG crucible-test-xyz-tinycore "* && "$out" == *"REG crucible-test-xyz-ubuntu 4230cccc-"* && "$out" != *debian* ]] ||
+    fail "Player registration did not take Ubuntu, or took a Debian VM that isn't there: $out"
+pass "Player registers the Ubuntu VM with TinyCore, and skips seed VMs that don't exist"
+
+# ---------------------------------------------------------------- Player VM app
+# vm_app <team instances json> <view apps json>: run ensure_vm_app against canned Player answers; writes go to the log
+vm_app() {
+    reset_fake
+    INST="$1" APPS="$2" run '
+        VIEW_ID=v1; TEAM_ID=t1; PLAYER_API=http://p; VM_UI=http://vm
+        api() { API_CODE=200; case "$2" in
+            */teams/t1/application-instances) API_BODY=$INST ;;
+            */application-templates) API_BODY='"'"'[{"id":"dash","name":"Dashboard","url":"http://dash/views/{viewId}"},{"id":"map","name":"Map","url":"http://vm/views/{viewId}/map?{theme}"},{"id":"plain","name":"Virtual Machines","url":"http://vm/views/{viewId}"},{"id":"themed","name":"Virtual Machines","url":"http://vm/views/{viewId}?{theme}"}]'"'"' ;;
+            */views/v1/applications) API_BODY=$APPS ;;
+            *) API_CODE=404; API_BODY="" ;; esac; }
+        api_write() { printf "api %s %s %s\n" "$1" "$2" "${3:-}" >> "$FAKE/log"; API_CODE=201; API_BODY='"'"'{"id":"new-app"}'"'"'; }
+        ensure_vm_app'
+}
+out=$(vm_app '[]' '[]')
+grep -qF 'api POST http://p/api/views/v1/applications {"applicationTemplateId":"themed"}' "$FAKE/log" || fail "the VM app was not made from the themed VM template: $(cat "$FAKE/log")"
+grep -qF 'api POST http://p/api/teams/t1/application-instances {"applicationId":"new-app","displayOrder":0}' "$FAKE/log" || fail "the new VM app was not put on team Admin: $(cat "$FAKE/log")"
+out=$(vm_app '[]' '[{"id":"have","applicationTemplateId":"themed"}]')
+! grep -q 'views/v1/applications' "$FAKE/log" && grep -qF '{"applicationId":"have","displayOrder":0}' "$FAKE/log" || fail "an existing VM app was made again or not reused: $(cat "$FAKE/log")"
+out=$(vm_app '[{"url":"http://vm/views/v1/map"}]' '[]')
+grep -qF '{"applicationTemplateId":"themed"}' "$FAKE/log" || fail "a Map app on the team was taken for the VM app: $(cat "$FAKE/log")"
+out=$(vm_app '[{"url":"http://dash/views/v1"}]' '[]')
+grep -qF '{"applicationTemplateId":"themed"}' "$FAKE/log" || fail "a Dashboard app on the team was taken for the VM app: $(cat "$FAKE/log")"
+out=$(vm_app '[{"url":"http://vm/views/v1?{theme}"}]' '[]')
+[[ ! -s "$FAKE/log" && "$out" == *"has the Virtual Machines app"* ]] || fail "a team that has the VM app got another: $out $(cat "$FAKE/log")"
+pass "setup puts a Virtual Machines app (the themed VM UI template, not the map or the Dashboard) on team Admin, reuses one the view has, and adds nothing when the team has it"
+
+# ---------------------------------------------------------------- downloads
+want=$(printf new | sha256sum | awk '{print $1}')
+printf old > "$WORK/x.ova"
+out=$(run "curl() { printf '%s *x.ova\n' $want; }; fetch() { printf new > \"\$2\"; echo FETCHED; }; verify_sha256 '$WORK/x.ova' sums x.ova dl && echo VERIFIED") || fail "a stale cached download was not fetched again: $out"
+[[ "$out" == *FETCHED*VERIFIED* && "$(cat "$WORK/x.ova")" == new ]] || fail "a stale cached download was not replaced: $out"
+printf old > "$WORK/x.ova"
+out=$(run "curl() { printf '%s *x.ova\n' $want; }; fetch() { printf bad > \"\$2\"; }; verify_sha256 '$WORK/x.ova' sums x.ova dl && echo VERIFIED") || true
+[[ "$out" != *VERIFIED* && "$out" == *"checksum mismatch"* && ! -e "$WORK/x.ova" ]] || fail "a download that still mismatches was kept: $out"
+pass "a cached download that no longer matches its checksums is fetched again once, and a second mismatch still fails"
+
+# ---------------------------------------------------------------- profile
+# a profile as the vSphere guided setup leaves it, plus a stale tenant, a kept uplink and a case-variant key
+profile_files() {
+    printf '\xef\xbb\xbfVsphere__Hosts__0__Address=vc1\nVsphere__Hosts__0__DsName=ds\nVsphere__Hosts__0__Username=u\nVsphere__Hosts__0__Password=s3cret-pw\nVsphere__Hosts__0__Enabled=true\nProxmox__Enabled=false\n' > "$PROFILE/player-vm-api.conf"
+    printf 'Pod__Url=https://vc1/sdk\nPod__Password=t0po-pw\ncore__tenant=mojotst\nPod__PoolPath=DC/Cluster\nPod__VmStore=[ds] topomojo\nPod__DiskStore=[ds] topomojo\nPod__IsoStore=[ds] topomojo\n# Core__ConsoleHost=<console-proxy-host>\nPod__Uplink=my-uplink\n' > "$PROFILE/topomojo.conf"
+    chmod 600 "$PROFILE/topomojo.conf"
+    rm -f "$PROFILE"/*.bak-*
+}
+profile_files
+before=$(cat "$PROFILE/topomojo.conf" "$PROFILE/player-vm-api.conf")
+out=$(SDDC_CONSOLE_HOST=proxy.example run 'DRY_RUN=1; cmd_profile') || fail "profile --dry-run failed: $out"
+[[ "$before" == "$(cat "$PROFILE/topomojo.conf" "$PROFILE/player-vm-api.conf")" ]] || fail "profile --dry-run changed the profile"
+[[ "$out" == *"Core__Tenant: mojotst -> mojoxyzz"* ]] || fail "profile --dry-run did not show the tenant change: $out"
+ls "$PROFILE"/*.bak-* >/dev/null 2>&1 && fail "profile --dry-run made a backup"
+out=$(SDDC_CONSOLE_HOST=proxy.example run 'cmd_profile') || fail "profile failed: $out"
+[[ "$out" != *s3cret-pw* && "$out" != *t0po-pw* ]] || fail "profile printed a password: $out"
+c="$PROFILE/topomojo.conf"; p="$PROFILE/player-vm-api.conf"
+for kv in Core__Tenant=mojoxyzz Pod__PoolPath=DC/Cl/Pool 'Pod__VmStore=[ds] crucible-dev-xyz/topomojo' 'Pod__DiskStore=[ds] crucible-dev-xyz/topomojo' \
+          'Pod__IsoStore=[ds] crucible-dev-xyz/topomojo' Core__ConsoleHost=proxy.example Pod__Uplink=my-uplink Pod__IsNsxNetwork=true \
+          Pod__Vlan__Reservations__0__Name=bridge-net Core__Expirations__DryRun=true Pod__Password=t0po-pw; do
+    grep -qxF "$kv" "$c" || fail "topomojo.conf lacks $kv: $(cat "$c")"
+done
+for kv in RewriteHost__RewriteHost=true RewriteHost__RewriteHostUrl=proxy.example RewriteHost__RewriteHostQueryParam=vmhost Vsphere__Hosts__0__Password=s3cret-pw; do
+    grep -qxF "$kv" "$p" || fail "player-vm-api.conf lacks $kv: $(cat "$p")"
+done
+[[ $(grep -ci '^core__tenant=' "$c") == 1 ]] || fail "the tenant is set on more than one line: $(cat "$c")"
+grep -qxF '# Core__ConsoleHost=<console-proxy-host>' "$c" || fail "profile rewrote a comment"
+[[ $(head -c3 "$p" | od -An -tx1 | tr -d ' ') == efbbbf ]] || fail "profile dropped the BOM of player-vm-api.conf"
+[[ $(stat -c %a "$c") == 600 ]] || fail "profile changed the mode of topomojo.conf"
+[[ $(ls "$PROFILE"/topomojo.conf.bak-* | wc -l) == 1 ]] || fail "topomojo.conf was not backed up once"
+grep -qx 'core__tenant=mojotst' "$PROFILE"/topomojo.conf.bak-* || fail "the backup is not the old file"
+out=$(run 'check_topomojo_profile; check_player_vm_profile' || true)
+[[ "$out" != *FAIL* ]] || fail "preflight's profile checks fail after profile: $out"
+rm -f "$PROFILE"/*.bak-*
+out=$(run 'cmd_profile') || fail "a second profile run failed: $out"
+[[ "$out" == *"0 change(s) made."* ]] && ! ls "$PROFILE"/*.bak-* >/dev/null 2>&1 || fail "a second profile run changed something: $out"
+pass "profile writes the sandbox and console settings preflight checks, keeps set NSX values, comments, BOM, mode and passwords, backs up once, and dry-run writes nothing"
+
+profile_files; sed -i '/RewriteHost/d' "$PROFILE/player-vm-api.conf"
+out=$(SDDC_CONSOLE_HOST= run 'is_tty() { false; }; cmd_profile; echo DONE') || true
+[[ "$out" != *DONE* && "$out" == *"set SDDC_CONSOLE_HOST"* ]] || fail "profile ran without a console proxy: $out"
+out=$(SDDC_CONSOLE_HOST='proxy.example/x' run 'cmd_profile; echo DONE') || true
+[[ "$out" != *DONE* ]] || fail "profile took a console proxy that is not a host: $out"
+rm -f "$PROFILE/player-vm-api.conf"
+out=$(NO_LOAD=1 run 'is_tty() { false; }; cmd_profile; echo DONE') || true
+[[ "$out" != *DONE* && "$out" == *"configure-hypervisors.sh sddc --profile t"* ]] || fail "profile without a profile and a terminal did not point at the guided setup: $out"
+printf 'Vsphere__Hosts__0__Address=vc1\nVsphere__Hosts__0__DsName=ds\nVsphere__Hosts__0__Username=u\nVsphere__Hosts__0__Password=s3cret-pw\n' > "$PROFILE/player-vm-api.conf"
+topo ""
+pass "profile refuses without a console proxy host, with a bad one, and without a profile when it can't run the guided setup"
+
+# ---------------------------------------------------------------- ESXi host proxy
+profile_files
+out=$(SDDC_CONSOLE_HOST=proxy.example SDDC_HOST_PROXY=socks5://gw.example:1080 run 'cmd_profile') || fail "profile with a host proxy failed: $out"
+grep -qxF HTTPS_PROXY=socks5://gw.example:1080 "$PROFILE/player-vm-api.conf" && grep -qxF NO_PROXY=localhost,127.0.0.1 "$PROFILE/player-vm-api.conf" ||
+    fail "profile did not write the host proxy: $(cat "$PROFILE/player-vm-api.conf")"
+grep -q PROXY "$PROFILE/topomojo.conf" && fail "profile put the host proxy in topomojo.conf"
+sed -i 's/^NO_PROXY=.*/NO_PROXY=localhost,10.0.0.9/' "$PROFILE/player-vm-api.conf"
+out=$(SDDC_HOST_PROXY=socks5://gw2.example:1080 run 'cmd_profile') || fail "a second profile with a host proxy failed: $out"
+grep -qxF HTTPS_PROXY=socks5://gw2.example:1080 "$PROFILE/player-vm-api.conf" && grep -qxF NO_PROXY=localhost,10.0.0.9 "$PROFILE/player-vm-api.conf" ||
+    fail "a new proxy was not set, or a set NO_PROXY was not kept: $(cat "$PROFILE/player-vm-api.conf")"
+out=$(run 'cmd_profile') || fail "profile with the proxy only in the profile failed: $out"
+grep -qxF HTTPS_PROXY=socks5://gw2.example:1080 "$PROFILE/player-vm-api.conf" || fail "profile dropped the profile's proxy when SDDC_HOST_PROXY is unset"
+out=$(SDDC_HOST_PROXY='gw.example:1080' run 'cmd_profile; echo DONE') || true
+[[ "$out" != *DONE* && "$out" == *"socks5://host:port or http://host:port"* ]] || fail "profile took a host proxy without a scheme: $out"
+out=$(SDDC_HOST_PROXY='' run 'cmd_profile') || fail "profile clearing the host proxy failed: $out"
+grep -qx 'HTTPS_PROXY=' "$PROFILE/player-vm-api.conf" || fail "SDDC_HOST_PROXY='' did not clear the saved proxy: $(cat "$PROFILE/player-vm-api.conf")"
+out=$(SDDC_HOST_PROXY=socks5h://gw3.example:1080 run 'cmd_profile') || fail "profile with a socks5h proxy failed: $out"
+grep -qxF HTTPS_PROXY=socks5://gw3.example:1080 "$PROFILE/player-vm-api.conf" || fail "a socks5h proxy was not written as socks5, which .NET reads: $(cat "$PROFILE/player-vm-api.conf")"
+out=$(SDDC_HOST_PROXY=https://gw.example:443 run 'cmd_profile; echo DONE') || true
+[[ "$out" != *DONE* ]] || fail "profile took an https:// proxy, which .NET does not read: $out"
+out=$(SDDC_HOST_PROXY=socks4a://gw.example:1080 run 'cmd_profile; echo DONE') || true
+[[ "$out" != *DONE* ]] || fail "profile took a socks4a:// proxy, which govc does not read: $out"
+profile_files
+out=$(SDDC_CONSOLE_HOST=proxy.example run 'cmd_profile') || fail "profile without a host proxy failed: $out"
+grep -q PROXY "$PROFILE/player-vm-api.conf" && fail "profile wrote a proxy no one gave: $(cat "$PROFILE/player-vm-api.conf")"
+pass "profile writes an optional ESXi host proxy to player-vm-api.conf only, keeps a set NO_PROXY and the profile's proxy, clears it when given empty, writes socks5h as socks5, and refuses schemes .NET ignores"
+
+hosts_stub='vc_read() { [[ "$1 $2 $3 $4" == "ls -t HostSystem /DC/host/Cl" ]] && printf "/DC/host/Cl/esx1\n/DC/host/Cl/esx2\n"; }'
+out=$(run "$hosts_stub"'; curl() { printf "%s\n" "$*" >> "$FAKE/log"; printf 200; }; FAILS=0; check_esxi_reach; echo "fails=$FAILS"')
+[[ "$out" == *"all 2 ESXi host(s) answer on 443"* && "$out" != *through* && "$out" == *fails=0* ]] || fail "reachable hosts were not reported ok: $out"
+profile_files; printf 'HTTPS_PROXY=socks5://gw.example:1080\n' >> "$PROFILE/player-vm-api.conf"; : > "$FAKE/log"
+out=$(run "$hosts_stub"'; curl() { printf "%s\n" "$*" >> "$FAKE/log"; [[ "$*" == *esx2* ]] && printf 000 || printf 200; }; FAILS=0; check_esxi_reach; echo "fails=$FAILS"')
+[[ "$out" == *"FAIL  ESXi host(s) not reachable through socks5://gw.example:1080: esx2"* && "$out" == *fails=1* ]] || fail "a host down through the proxy did not fail preflight: $out"
+grep -q -- '--proxy socks5h://gw.example:1080 https://esx1/' "$FAKE/log" || fail "the check did not go through the proxy, resolving names on its far side: $(cat "$FAKE/log")"
+profile_files
+out=$(run "$hosts_stub"'; curl() { printf 000; }; FAILS=0; check_esxi_reach; echo "fails=$FAILS"')
+[[ "$out" == *"warn  ESXi host(s) not reachable from here: esx1 esx2"*"SDDC_HOST_PROXY"* && "$out" == *fails=0* ]] || fail "unreachable hosts without a proxy did not warn: $out"
+pass "preflight checks every ESXi host of the sandbox cluster on 443, through the profile's proxy (failing) or directly (warning)"
+
+mkdir -p "$WORK/repo2/scripts"
+out=$(run 'REPO_ROOT="$WORK/repo2"; SCRIPT_DIR="$WORK/repo2/scripts"; parse_args profile newenv; echo PARSED') || true
+[[ "$out" == *PARSED* ]] || fail "profile refused an env with no profile directory yet: $out"
+pass "profile parses for an env whose profile does not exist yet"
 
 printf '\n%d checks passed\n' "$PASSES"

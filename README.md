@@ -1373,7 +1373,8 @@ export KEYCLOAK_HOST='172.29.16.1'  # Optional, auto-detected
 This creates:
 - OIDC realm `keycloak-crucible` in Proxmox
 - Three role-based Proxmox groups
-- VM templates (Alpine, TinyCore, Puppy)
+- VM templates (Alpine, TinyCore, Puppy, a Debian 13 Xfce desktop, and a Debian 13 router)
+- Player VMs for Puppy, Alpine, TinyCore and the desktop, on the Admin team
 - TopoMojo, Caster, Player, Alloy resources
 
 ### Proxmox OIDC Login Flow
