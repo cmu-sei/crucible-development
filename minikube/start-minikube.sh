@@ -126,13 +126,10 @@ setup_caster_certs() {
   fi
 }
 
-# The Terraform CLI configuration Caster's jobs read (TF_CLI_CONFIG_FILE in AppHost.cs), and the shared
-# folders it and the jobs' mounts name.
+# The Terraform CLI configuration Caster's jobs read (TF_CLI_CONFIG_FILE in AppHost.cs).
 setup_caster_terraformrc() {
-  mkdir -p /mnt/data/terraform/plugin-cache /mnt/data/terraform/plugins
-
   if [[ -f /mnt/data/terraform/terraformrc ]]; then
-    log_warn "/mnt/data/terraform/terraformrc is no longer read; Caster's jobs use minikube/caster-terraformrc. Move any settings you need there."
+    log_warn "/mnt/data/terraform/terraformrc is no longer read; Caster's jobs use minikube/caster-terraformrc. Move any non-secret settings you need there (registry tokens belong in a Caster environment set as TF_TOKEN_*), then delete the old file to silence this warning."
   fi
 
   echo "Regenerating caster-terraformrc ConfigMap..."
@@ -223,6 +220,10 @@ EOF
 }
 
 start_registry_mirrors
+
+# The shared Terraform folders Caster's jobs mount, made before minikube mounts their parent so Docker
+# doesn't create it as root, and on every start for containers made before they were needed.
+mkdir -p /mnt/data/terraform/root /mnt/data/terraform/plugin-cache /mnt/data/terraform/plugins
 
 log_header "Checking minikube cluster status"
 
