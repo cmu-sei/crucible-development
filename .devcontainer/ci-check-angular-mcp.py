@@ -11,7 +11,7 @@ import tempfile
 import tomllib
 
 
-def check_server(command, workspace):
+def check_server(command, expected):
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, env={**os.environ, "NG_CLI_ANALYTICS": "false"}) as server:
         def send(**message):
@@ -35,10 +35,12 @@ def check_server(command, workspace):
             assert {"list_projects", "get_best_practices", "search_documentation"} <= tools
             assert not tools.intersection({"devserver_start", "devserver_stop", "run_target"})
             projects = call(3, "tools/call", name="list_projects", arguments={})
-            assert str(workspace) in {w["path"] for w in projects["structuredContent"]["workspaces"]}
-            guide = call(4, "tools/call", name="get_best_practices",
-                         arguments={"workspacePath": str(workspace)})
-            assert "Crucible CI fixture" in guide["content"][0]["text"], "Got the CLI fallback guide"
+            found = {w["path"] for w in projects["structuredContent"]["workspaces"]}
+            assert expected.keys() <= found, f"Missing workspaces: {expected.keys() - found}"
+            for request_id, (path, marker) in enumerate(expected.items(), 4):
+                guide = call(request_id, "tools/call", name="get_best_practices",
+                             arguments={"workspacePath": path})
+                assert marker in guide["content"][0]["text"], f"Wrong Angular guide for {path}"
         finally:
             server.terminate()
 
@@ -54,14 +56,19 @@ assert claude["args"][1:] == [codex["command"], *codex["args"]]
 
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp) / "crucible"
-    app = root / "player/console.ui"
-    core = app / "node_modules/@angular/core"
-    core.mkdir(parents=True)
-    (app / "angular.json").write_text('{"version":1,"projects":{}}')
-    (app / "package.json").write_text('{"dependencies":{"@angular/core":"21.2.0"}}')
-    (core / "package.json").write_text(json.dumps({
-        "name": "@angular/core", "version": "21.2.0",
-        "angular": {"bestPractices": {"format": "markdown", "path": "./guide.md"}},
-    }))
-    (core / "guide.md").write_text("Crucible CI fixture")
-    check_server([claude["command"], f"--chdir={root}", *claude["args"][1:]], app / "angular.json")
+    expected = {}
+    for name, version in [("player/console.ui", "21.2.0"), ("other/app", "22.0.0")]:
+        app = root / name
+        core = app / "node_modules/@angular/core"
+        core.mkdir(parents=True)
+        workspace = app / "angular.json"
+        workspace.write_text('{"version":1,"projects":{}}')
+        (app / "package.json").write_text(json.dumps({"dependencies": {"@angular/core": version}}))
+        (core / "package.json").write_text(json.dumps({
+            "name": "@angular/core", "version": version,
+            "angular": {"bestPractices": {"format": "markdown", "path": "./guide.md"}},
+        }))
+        marker = f"Crucible CI fixture for Angular {version}"
+        (core / "guide.md").write_text(marker)
+        expected[str(workspace)] = marker
+    check_server([claude["command"], f"--chdir={root}", *claude["args"][1:]], expected)
