@@ -2,6 +2,8 @@
 
 This meta-repository contains the dev container and `Crucible.AppHost`. App repos live under `/mnt/data/crucible/`. Read the target repo’s `AGENTS.md` if present.
 
+If a skill is missing in a worktree, read `/workspaces/crucible-development/.agents/skills/<skill>/SKILL.md` from the main checkout.
+
 ## App changes
 
 Check [the design specs](design-specs/README.md) and follow any that apply.
