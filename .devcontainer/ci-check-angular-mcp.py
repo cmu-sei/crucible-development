@@ -11,8 +11,8 @@ import tempfile
 import tomllib
 
 
-def check_server(command, cwd, workspace):
-    with subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+def check_server(command, workspace):
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, env={**os.environ, "NG_CLI_ANALYTICS": "false"}) as server:
         def send(**message):
             print(json.dumps({"jsonrpc": "2.0", **message}), file=server.stdin, flush=True)
@@ -64,4 +64,4 @@ with tempfile.TemporaryDirectory() as temp:
         "angular": {"bestPractices": {"format": "markdown", "path": "./guide.md"}},
     }))
     (core / "guide.md").write_text("Crucible CI fixture")
-    check_server([claude["command"], f"--chdir={root}", *claude["args"][1:]], temp, app / "angular.json")
+    check_server([claude["command"], f"--chdir={root}", *claude["args"][1:]], app / "angular.json")
