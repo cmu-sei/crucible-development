@@ -1,7 +1,4 @@
-# Terraform CLI configuration for Caster's Kubernetes jobs in the dev stack. start-minikube.sh loads it
-# into the caster-terraformrc ConfigMap, which each job mounts at /etc/caster/terraformrc
-# (TF_CLI_CONFIG_FILE, set in AppHost.cs). Keep it out of the shared /mnt/data/terraform volume: jobs
-# mount only their own workspace folder, the plugin cache and the read-only plugin folders of it.
+# Terraform CLI configuration for Caster's Kubernetes jobs; start-minikube.sh loads it into a ConfigMap.
 #
 # Don't set plugin_cache_may_break_dependency_lock_file: Caster keeps each workspace's lock file, so
 # Terraform checks cached providers against it.
