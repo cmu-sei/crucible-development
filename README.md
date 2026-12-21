@@ -243,7 +243,11 @@ Once the container is running with valid Bedrock credentials, run `codex` in the
 
 Start Claude Code or Codex in `/workspaces/crucible-development` to use this repo's instructions, the [Angular developer skill](https://github.com/angular/skills), and [Angular CLI MCP](https://angular.dev/ai/mcp) together. The server runs `ng mcp --read-only` from `/mnt/data/crucible` so it can discover the app repos. Aspire manages the dev servers.
 
-From the trusted workspace root, check registration with `claude mcp get angular-cli` or `codex mcp list`. Claude may ask you to approve the project server. If the target has no dependencies installed or its Angular release ships no guide, the CLI can silently return its own guide. Check the Angular major in the app's lockfile and use `search_documentation` with that version.
+From the trusted workspace root, check registration with `claude mcp get angular-cli` or `codex mcp list`. Claude may ask you to approve the project server. To verify discovery, ask the agent to call `list_projects` and pass the returned `angular.json` path for an installed app to `get_best_practices`. Compare the result with the app's `node_modules/@angular/core/resources/best-practices.md` when present.
+
+The container installs the latest global Angular CLI. This setup was tested with CLI 22.3.0. Older releases can return generic guidance even for installed apps. If discovery fails or the guide looks wrong, check `ng version` from the workspace root and rebuild an outdated container. Clients that restrict MCP roots to this repo can also hide the app repos.
+
+If the app lacks dependencies or its Angular release ships no guide, the CLI can silently return its own guide. Check the Angular major in the app's lockfile and use `search_documentation` with that version.
 
 ## Agent PRs and Reviews
 
