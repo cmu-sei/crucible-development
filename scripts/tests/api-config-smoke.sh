@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Five safety checks, using isolated fixtures and dummy credentials. No test framework.
+# Six safety checks, using isolated fixtures and dummy credentials. No test framework.
 set -euo pipefail
 umask 077
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -12,7 +12,7 @@ fixture() {
     app="$case_root/Crucible.AppHost"
     config="$app/resources/api/config"
     mkdir -p "$case_root/scripts" "$config"
-    cp "$repo/scripts/"{api-config.sh,api-config.jq,configure-hypervisors.sh,toggle-hypervisor.sh} "$case_root/scripts/"
+    cp "$repo/scripts/"{api-config.sh,api-config.jq,configure-hypervisors.sh,toggle-hypervisor.sh,setup-crucible-sddc.sh} "$case_root/scripts/"
     cp -R "$repo/Crucible.AppHost/resources/api/config/templates" "$config/templates"
     printf '%s\n' '{"Launch":{"Dev":["Player","Caster","TopoMojo"]}}' > "$app/appsettings.json"
     # Exercise comments, trailing commas, literal URL/comment text, and key casing.
@@ -123,3 +123,46 @@ for line in 'Core__Tenant=<tenant>' 'Core__ConsoleHost=<console-proxy-host>'; do
     grep -q 'Unfilled template placeholder for' "$log" || fail "Accepted an uncommented example: $line"
 done
 printf 'PASS: uncommented examples with markers are unfilled\n'
+
+# 6. sddc: the vSphere setup with the sandbox defaults, then the per-developer settings; nothing sensitive logged.
+fixture
+printf 'abc\nvc.test\ndev@sddc.test\nfake-password\n\n\n' |
+    SDDC_CONSOLE_HOST=proxy.test guided sddc --profile lab > "$log" 2>&1 || fail "sddc setup failed: $(cat "$log")"
+topo="$config/local/lab/topomojo.conf"
+equal "$(conf_value "$topo" Core__Tenant)" mojozgzhzi 'Tenant not derived from the developer id'
+equal "$(conf_value "$topo" Pod__PoolPath)" SDDC-Datacenter/Cluster-1/CMU-Testing 'Pool is not the sandbox pool'
+equal "$(conf_value "$topo" Pod__IsoStore)" '[WorkloadDatastore] crucible-dev-abc/topomojo' 'Stores are not in the sandbox'
+equal "$(conf_value "$topo" Core__ConsoleHost)" proxy.test 'Console proxy not set for TopoMojo'
+equal "$(conf_value "$config/local/lab/player-vm-api.conf" RewriteHost__RewriteHostUrl)" proxy.test 'Console proxy not set for player-vm-api'
+equal "$(conf_value "$config/local/lab/player-vm-api.conf" Vsphere__Hosts__0__Username)" dev@sddc.test 'Login changed'
+equal "$(stat -c %a "$topo")" 600 'Config is not private'
+jq -e '.launch.ApiConfig.Profile == "lab"' "$app/appsettings.Development.json" >/dev/null || fail 'sddc did not select the profile'
+if grep -Fq fake-password "$log"; then fail 'Credential was exposed'; fi
+printf 'abc\n' | expect_failure guided sddc --profile ../escape
+printf 'PASS: sddc writes the sandbox settings for the developer id\n'
+
+# 7. sddc keeps a pool typed at the prompt, and selects the profile only once the sandbox settings are written.
+fixture
+printf 'abc\nvc.test\ndev@sddc.test\nfake-password\n\nDC/Cl/MyPool\n' |
+    SDDC_CONSOLE_HOST=proxy.test guided sddc --profile lab > "$log" 2>&1 || fail "sddc setup with a typed pool failed: $(cat "$log")"
+equal "$(conf_value "$config/local/lab/topomojo.conf" Pod__PoolPath)" DC/Cl/MyPool 'TopoMojo did not get the typed pool'
+grep -Fq 'export SDDC_POOL=DC/Cl/MyPool' "$log" || fail "sddc did not say to export the typed pool: $(cat "$log")"
+fixture
+printf 'abc\nvc.test\ndev@sddc.test\nfake-password\n\n\n' |
+    SDDC_CONSOLE_HOST='proxy.test/x' guided sddc --profile lab > "$log" 2>&1 && fail 'sddc setup took a bad console proxy'
+if jq -e '.launch.ApiConfig.Profile == "lab"' "$app/appsettings.Development.json" >/dev/null 2>&1; then fail 'sddc selected a profile whose sandbox settings failed'; fi
+grep -Fq 'the profile is not selected' "$log" || fail "sddc did not say the profile is not selected: $(cat "$log")"
+# keep: the profile's own pool stays; regenerate that fails: a selected profile is no longer loaded
+fixture
+printf 'abc\nvc.test\ndev@sddc.test\nfake-password\n\nDC/Cl/MyPool\n' | SDDC_CONSOLE_HOST=proxy.test guided sddc --profile lab > "$log" 2>&1 || fail "sddc setup failed: $(cat "$log")"
+printf 'abc\nkeep\n' | SDDC_CONSOLE_HOST=proxy.test guided sddc --profile lab > "$log" 2>&1 || fail "sddc keep failed: $(cat "$log")"
+equal "$(conf_value "$config/local/lab/topomojo.conf" Pod__PoolPath)" DC/Cl/MyPool 'keep replaced the profile pool with the default'
+# a key in other casing with spaces around = is one the AppHost reads, so keep honors it too
+sed -i 's|^Pod__PoolPath=.*|pod__poolpath = DC/Cl/DevPool|' "$config/local/lab/topomojo.conf"
+printf 'abc\nkeep\n' | SDDC_CONSOLE_HOST=proxy.test guided sddc --profile lab > "$log" 2>&1 || fail "sddc keep (lowercase key) failed: $(cat "$log")"
+grep -qi '^ *pod__poolpath *= *DC/Cl/DevPool$' "$config/local/lab/topomojo.conf" || fail "keep replaced a lowercase pool key: $(cat "$config/local/lab/topomojo.conf")"
+printf 'abc\nregenerate\nvc.test\ndev@sddc.test\nfake-password\n\n\n' |
+    SDDC_CONSOLE_HOST='proxy.test/x' guided sddc --profile lab > "$log" 2>&1 && fail 'a regenerate with a bad console proxy succeeded'
+if jq -e '.launch.ApiConfig.Profile == "lab" and .launch.ApiConfig.Enabled == true' "$app/appsettings.Development.json" >/dev/null 2>&1; then fail "a failed regenerate left the profile loaded: $(cat "$app/appsettings.Development.json")"; fi
+grep -Fq 'API profiles are disabled' "$log" || fail "a failed regenerate did not say profiles are disabled: $(cat "$log")"
+printf 'PASS: sddc keeps a typed pool and a kept profile pool, and leaves no profile loaded when its sandbox settings fail\n'

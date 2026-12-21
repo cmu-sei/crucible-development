@@ -27,6 +27,12 @@
 #   SDDC_DEV_ID=<initials> scripts/setup-crucible-sddc.sh <command> <env> [--dry-run] [--yes]
 #
 # Commands:
+#   profile    Write the per-developer settings preflight checks (TopoMojo tenant, pool and stores, the console proxy, and
+#              VMC's NSX values when unset) into an existing profile, backing up each file it changes.
+#              configure-hypervisors.sh sddc makes a new profile and then runs this. The console proxy comes from
+#              SDDC_CONSOLE_HOST, else the profile, else a prompt. So does the optional proxy player-vm-api uses to reach
+#              the private ESXi hosts (SDDC_HOST_PROXY, e.g. socks5://host.docker.internal:1080; set it to empty for
+#              none). Changes are printed; passwords are never touched.
 #   preflight  Check profiles, TopoMojo safety settings, vCenter, console proxy, govc and local services
 #   setup      preflight, then build the sandbox (folders, images, VMs), register it in Player, and add a TopoMojo
 #              workspace that deploys into it
@@ -39,7 +45,9 @@
 #
 # Seed content (public images, checksums verified; TinyCore's is pinned here):
 #   crucible-test-<id>-tinycore   TinyCore ISO (24 MB) on a small VM: fast console/deploy tests
-#   crucible-test-<id>-ubuntu     Ubuntu 24.04 cloud image OVA, marked as a template: OVA import/clone tests
+#   crucible-test-<id>-ubuntu     Ubuntu 24.04 cloud image, running, with VMware Tools and the login ubuntu/password (set by
+#                            cloud-init), so Player VM API tasks (guest commands, file transfers) work on it as seeded.
+#                            Its disk is streamed to an ESXi host, so the hosts must be reachable (see SDDC_HOST_PROXY).
 #   TopoMojo                 a stock template crucible-test-<id>-tinycore-topomojo-<env> (the TinyCore ISO, no disk, no NIC) linked
 #                            into the workspace "crucible-test-<id> SDDC lab (<env>)". Launching that workspace, from TopoMojo
 #                            or a Moodle mod_topomojo activity, deploys a VM into the sandbox pool. The template has no
@@ -86,6 +94,12 @@ UBUNTU_OVA="ubuntu-24.04-server-cloudimg-amd64.ova"
 TINYCORE_ISO="TinyCore-15.0.iso"
 TINYCORE_URL="http://tinycorelinux.net/15.x/x86/release/$TINYCORE_ISO"
 TINYCORE_SHA256="c1d8dbf7e93de0a9de256e9d3e77e7c1a4c8c07507bf60445904ad51cc12ca2a"
+# Debian's live Xfce desktop (~3.7 GB), for console tests on a full desktop: its Xorg follows VMware's absolute pointer,
+# which TinyCore's X server does not. current-live renames the ISO each point release, so setup reads the name from
+# SHA256SUMS. SDDC_DEBIAN=0 skips it.
+DEBIAN_LIVE_BASE="https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid"
+DEBIAN_LIVE_PATTERN='^debian-live-[0-9.]+-amd64-xfce\.iso$'
+SDDC_DEBIAN="${SDDC_DEBIAN:-1}"
 
 DRY_RUN=0
 ASSUME_YES=0
@@ -120,7 +134,7 @@ parse_args() {
     [[ $# -ge 1 ]] || { usage; exit 1; }
     case "$1" in -h|--help|help) usage; exit 0 ;; esac
     CMD="$1"; shift
-    case "$CMD" in preflight|setup|status|clean|reset) ;; *) die "unknown command '$CMD' (try --help)" ;; esac
+    case "$CMD" in profile|preflight|setup|status|clean|reset) ;; *) die "unknown command '$CMD' (try --help)" ;; esac
     [[ $# -ge 1 ]] || die "missing env (the name of a profile directory under Crucible.AppHost/resources/api/config/local/)"
     ENV_NAME="$1"; shift
     [[ "$ENV_NAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "invalid env '$ENV_NAME' (lowercase letters, digits, - and _)"
@@ -136,7 +150,8 @@ parse_args() {
     [[ "$SDDC_POOL" =~ ^[^/]+/[^/]+/[^/].*$ ]] || die "SDDC_POOL must be <datacenter>/<cluster>/<pool>, got '$SDDC_POOL'"
     PROFILE_DIR="$REPO_ROOT/Crucible.AppHost/resources/api/config/local/$ENV_NAME"
     SETTINGS_FILE="$REPO_ROOT/Crucible.AppHost/appsettings.Development.json"
-    [[ -d "$PROFILE_DIR" ]] || die "no profile directory for env '$ENV_NAME' (expected ${PROFILE_DIR#$REPO_ROOT/})"
+    # profile says how to make a missing one
+    [[ -d "$PROFILE_DIR" || "$CMD" == profile ]] || die "no profile directory for env '$ENV_NAME' (expected ${PROFILE_DIR#$REPO_ROOT/})"
     STATE_FILE="$SCRIPT_DIR/sddc/.state-$ENV_NAME.json"
     # every command can take the id from the state, so status and clean still work in a shell that doesn't set it
     [[ -n "$SDDC_DEV_ID" ]] || SDDC_DEV_ID=$(state_get '.devId // empty')
@@ -161,6 +176,7 @@ set_sandbox_names() {
     NAME_PREFIX="crucible-test-$SDDC_DEV_ID-"
     NAME_TINYCORE="${NAME_PREFIX}tinycore"
     NAME_UBUNTU="${NAME_PREFIX}ubuntu"
+    NAME_DEBIAN="${NAME_PREFIX}debian"
     # TopoMojo names its VMs <template>#<gamespace>, so vCenter shows whose they are. The env is in the name, like the
     # workspace's: two profiles sharing a template could never clean it, because the other's workspace still links it.
     NAME_TOPO_TEMPLATE="${NAME_PREFIX}tinycore-topomojo-$ENV_NAME"
@@ -217,6 +233,9 @@ govc_run() { # runs govc with the profile login; the password is not echoed or l
     # environment, never the command line, so process listings don't show the password.
     (
         while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep '^GOVC_' || true)
+        # disk imports stream to an ESXi host, so govc goes through the same proxy as player-vm-api, when it has one
+        local proxy; proxy=$(conf_get "$f" HTTPS_PROXY)
+        if [[ -n "$proxy" ]]; then export HTTPS_PROXY="$proxy" NO_PROXY; NO_PROXY=$(conf_get "$f" NO_PROXY); fi
         GOVC_URL="https://$VC_HOST/sdk" GOVC_USERNAME="$VC_USER" GOVC_PASSWORD="$pw" GOVC_INSECURE=1 govc "$@"
     )
 }
@@ -512,6 +531,27 @@ check_vcenter() {
         [[ $DRY_RUN -eq 1 ]] || bad "could not log in to $VC_HOST with the profile login"; return; fi
     vc_read pool.info "$SDDC_GOVC_POOL" >/dev/null && ok "sandbox pool exists: $SDDC_POOL" || bad "sandbox pool not found: $SDDC_POOL"
     vc_read datastore.info "$DS_NAME" >/dev/null && ok "datastore exists: $DS_NAME" || bad "datastore not found: $DS_NAME"
+    check_esxi_reach
+}
+
+# player-vm-api sends guest file transfers (task scripts, their output) straight to the ESXi host running the VM, so
+# each host of the sandbox's cluster must answer on 443 from here, directly or through the profile's HTTPS_PROXY.
+check_esxi_reach() {
+    local proxy cluster=${SDDC_GOVC_POOL%%/Resources/*} h code down=() n=0
+    proxy=$(conf_get "$PROFILE_DIR/player-vm-api.conf" HTTPS_PROXY)
+    # .NET hands a host name to a socks5 proxy to resolve; curl does that only with socks5h
+    local curl_proxy=${proxy/#socks5:\/\//socks5h://}
+    while IFS= read -r h; do
+        [[ -n "$h" ]] || continue
+        h=${h##*/}; n=$((n + 1))
+        code=$(curl -sk -o /dev/null -m 10 -w '%{http_code}' ${proxy:+--proxy "$curl_proxy"} "https://$h/" 2>/dev/null) || true
+        [[ "$code" =~ ^[1-5][0-9][0-9]$ && "$code" != 000 ]] || down+=("$h")
+    done < <(vc_read ls -t HostSystem "$cluster" 2>/dev/null)
+    if [[ $n -eq 0 ]]; then warn "could not list the ESXi hosts of $cluster; their reachability is unchecked"
+    elif [[ ${#down[@]} -eq 0 ]]; then ok "all $n ESXi host(s) answer on 443${proxy:+ through $proxy}"
+    elif [[ -n "$proxy" ]]; then bad "ESXi host(s) not reachable through $proxy: ${down[*]}"
+    else warn "ESXi host(s) not reachable from here: ${down[*]}; VM tasks and file transfers will fail. Set SDDC_HOST_PROXY and rerun profile"
+    fi
 }
 
 cmd_preflight() {
@@ -531,21 +571,158 @@ cmd_preflight() {
 }
 
 # ------------------------------------------------------------
+# profile
+# ------------------------------------------------------------
+# conf_set <file> <key> <value>: rewrites every active line for the key, matched as conf_get matches it, or appends
+# one. Values go through the environment, so awk doesn't read escapes in them. Keeps the file's mode and owner.
+conf_set() {
+    local tmp
+    [[ "$3" != *$'\n'* ]] || die "the value for $2 has a line break"
+    tmp=$(mktemp)
+    K="$2" V="$3" awk 'BEGIN { k = tolower(ENVIRON["K"]); line_out = ENVIRON["K"] "=" ENVIRON["V"] }
+        { t = $0; bom = ""; if (NR == 1 && sub(/^\xef\xbb\xbf/, "", t)) bom = "\xef\xbb\xbf"
+          if (t !~ /^[[:space:]]*#/ && (i = index(t, "="))) {
+              key = substr(t, 1, i - 1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+              if (tolower(key) == k) { print bom line_out; done = 1; next } }
+          print }
+        END { if (!done) print line_out }' "$1" > "$tmp" || { rm -f "$tmp"; die "could not rewrite ${1#$REPO_ROOT/}"; }
+    cat "$tmp" > "$1"; rm -f "$tmp"
+}
+
+declare -A PROFILE_BACKED_UP=()
+PROFILE_CHANGES=0
+# profile_set <file> <key> <value> [keep]: sets a non-secret key, printing the old and new value. With keep, a value
+# already there (and not a template <placeholder>) stays. The first change to a file backs it up next to it.
+profile_set() {
+    local f=$1 k=$2 v=$3 old rel=${1#$PROFILE_DIR/}
+    old=$(conf_get "$f" "$k")
+    if [[ "$old" == "$v" ]]; then ok "$rel $k=$v"; return; fi
+    if [[ "${4:-}" == keep && -n "$old" && "$old" != *'<'* ]]; then ok "$rel $k=$old (kept)"; return; fi
+    PROFILE_CHANGES=$((PROFILE_CHANGES + 1))
+    if [[ $DRY_RUN -eq 1 ]]; then printf '  [dry-run] %s %s: %s -> %s\n' "$rel" "$k" "${old:-unset}" "$v"; return; fi
+    if [[ -z "${PROFILE_BACKED_UP[$f]:-}" ]]; then
+        cp -p "$f" "$f.bak-$(date +%Y%m%d-%H%M%S)" || die "could not back up ${f#$REPO_ROOT/}"
+        PROFILE_BACKED_UP[$f]=1
+    fi
+    conf_set "$f" "$k" "$v"
+    printf '  set   %s %s: %s -> %s\n' "$rel" "$k" "${old:-unset}" "$v"
+}
+
+# The SDDC's console proxy: SDDC_CONSOLE_HOST, else what the profile already has, else asked for. It isn't
+# derivable, and no default is kept here.
+console_host() {
+    local h=${SDDC_CONSOLE_HOST:-} v
+    if [[ -z "$h" ]]; then
+        for v in "$(conf_get "$PROFILE_DIR/player-vm-api.conf" RewriteHost__RewriteHostUrl)" "$(conf_get "$PROFILE_DIR/topomojo.conf" Core__ConsoleHost)"; do
+            [[ -n "$v" && "$v" != *'<'* ]] && { h=$v; break; }
+        done
+    fi
+    if [[ -z "$h" ]] && is_tty; then
+        read -r -p "Console proxy host for this SDDC (relays ESXi consoles; ask the team): " h || true
+    fi
+    [[ -n "$h" ]] || die "set SDDC_CONSOLE_HOST to this SDDC's console proxy host (the host that relays ESXi consoles)"
+    [[ "$h" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$ ]] || die "the console proxy must be a host name, with an optional :port, got '$h'"
+    CONSOLE_HOST=$h
+}
+
+# The proxy player-vm-api uses to reach the ESXi hosts, which sit on the SDDC's private network: guest file transfers
+# (task scripts and their output) go to the host that runs the VM, not through vCenter. SDDC_HOST_PROXY, else what the
+# profile already has, else asked for; blank means none (the hosts are reachable from here). A socks5:// proxy hands
+# host names to the far side to resolve, so it also works where only the far side resolves them.
+host_proxy() {
+    local p=${SDDC_HOST_PROXY-} asked=0
+    if [[ -z "${SDDC_HOST_PROXY+x}" ]]; then
+        p=$(conf_get "$PROFILE_DIR/player-vm-api.conf" HTTPS_PROXY)
+        if [[ -z "$p" ]] && is_tty; then
+            read -r -p "Proxy to reach this SDDC's ESXi hosts, e.g. socks5://host.docker.internal:1080 (blank for none): " p || true
+            asked=1
+        fi
+    fi
+    # .NET's socks5 already hands host names to the proxy, and it ignores a socks5h:// HTTPS_PROXY, so socks5h becomes socks5
+    [[ "$p" == socks5h://* ]] && { p="socks5://${p#socks5h://}"; printf '  note  writing the proxy as %s: .NET reads socks5, which resolves names on the far side like socks5h\n' "$p"; }
+    # govc and player-vm-api both use it, and socks5 and http are the schemes both read (Go has no socks4)
+    [[ -z "$p" || "$p" =~ ^(socks5|http)://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}/?$ ]] ||
+        die "the host proxy must be socks5://host:port or http://host:port (what both govc and .NET read), got '$p'"
+    [[ $asked -eq 0 || -n "$p" ]] || printf '  none  no host proxy; set SDDC_HOST_PROXY later if the ESXi hosts are not reachable from here\n'
+    HOST_PROXY=$p
+}
+
+# Writes the settings preflight demands into a vSphere profile, making the profile first when it doesn't exist.
+cmd_profile() {
+    local pvm="$PROFILE_DIR/player-vm-api.conf" topo="$PROFILE_DIR/topomojo.conf" store k
+    printf 'Profile %s for SDDC_DEV_ID=%s\n' "$ENV_NAME" "$SDDC_DEV_ID"
+    if [[ ! -f "$pvm" ]]; then
+        # the sddc setup asks the vSphere questions with the sandbox's defaults, then runs this command itself
+        die "no profile at ${PROFILE_DIR#$REPO_ROOT/}; make it with: scripts/configure-hypervisors.sh sddc --profile $ENV_NAME"
+    fi
+    [[ -f "$topo" ]] || die "missing ${topo#$REPO_ROOT/}; make the profile with scripts/configure-hypervisors.sh vsphere --profile $ENV_NAME"
+    warn_state_dev
+    load_vcenter
+    [[ -n "$DS_NAME" && "$DS_NAME" != *'<'* && "$DS_NAME" != *[\[\]]* ]] || die "Vsphere__Hosts__0__DsName in ${pvm#$REPO_ROOT/} is not a datastore name: '$DS_NAME'"
+    console_host
+    host_proxy
+    store="[$DS_NAME] $SDDC_TOPO_DIR"
+    # always set: these keep TopoMojo inside this developer's sandbox
+    profile_set "$topo" Core__Tenant "$TOPO_TENANT"
+    profile_set "$topo" Pod__PoolPath "$SDDC_POOL"
+    for k in Pod__VmStore Pod__DiskStore Pod__IsoStore; do profile_set "$topo" "$k" "$store"; done
+    # Browsers can't reach the private ESXi hosts, so both apps send consoles through the proxy. TopoMojo always names
+    # the host in a vmhost query parameter, so the shared proxy reads that one, and player-vm-api must send the same.
+    profile_set "$pvm" Proxmox__Enabled false
+    profile_set "$pvm" RewriteHost__RewriteHost true
+    profile_set "$pvm" RewriteHost__RewriteHostUrl "$CONSOLE_HOST"
+    profile_set "$pvm" RewriteHost__RewriteHostQueryParam vmhost
+    # .NET reads HTTPS_PROXY for every https call player-vm-api makes; local services (Keycloak) stay direct. A proxy
+    # already in the profile stays unless SDDC_HOST_PROXY is set, to a new one or to empty for none.
+    if [[ -n "$HOST_PROXY" ]]; then
+        profile_set "$pvm" HTTPS_PROXY "$HOST_PROXY"
+        profile_set "$pvm" NO_PROXY localhost,127.0.0.1 keep
+    elif [[ -n "${SDDC_HOST_PROXY+x}" && -n "$(conf_get "$pvm" HTTPS_PROXY)" ]]; then
+        # SDDC_HOST_PROXY set to empty clears a saved proxy; an empty HTTPS_PROXY means none to .NET and govc
+        profile_set "$pvm" HTTPS_PROXY ""
+    fi
+    profile_set "$topo" Pod__TicketUrlHandler querystring keep
+    profile_set "$topo" Core__ConsoleHost "$CONSOLE_HOST"
+    # VMC's NSX networking; kept when the profile already sets them
+    profile_set "$topo" Pod__IsNsxNetwork true keep
+    profile_set "$topo" Pod__Uplink vmc-hostswitch keep
+    profile_set "$topo" Pod__ExcludeNetworkMask vmcloud keep
+    profile_set "$topo" Pod__Vlan__Reservations__0__Id 0 keep
+    profile_set "$topo" Pod__Vlan__Reservations__0__Name bridge-net keep
+    # TopoMojo's expiry clean-up would delete real gamespace VMs; it stays a dry run unless you turn it off
+    profile_set "$topo" Core__Expirations__DryRun true keep
+    if [[ $DRY_RUN -eq 1 ]]; then printf '\n%d change(s) would be made.\n' "$PROFILE_CHANGES"; return 0; fi
+    printf '\n%d change(s) made' "$PROFILE_CHANGES"
+    [[ $PROFILE_CHANGES -eq 0 ]] || printf '; the old files are kept as *.conf.bak-<time> in %s' "${PROFILE_DIR#$REPO_ROOT/}"
+    printf '.\nRestart the AppHost if it is running, then run: SDDC_DEV_ID=%s scripts/setup-crucible-sddc.sh preflight %s\n' "$SDDC_DEV_ID" "$ENV_NAME"
+}
+
+# ------------------------------------------------------------
 # images
 # ------------------------------------------------------------
 fetch() { # fetch <url> <dest>
     [[ -s "$2" ]] && return 0
     [[ $DRY_RUN -eq 1 ]] && { printf '  dry   download %s\n' "$1"; return 0; }
     mkdir -p "$CACHE_DIR"
-    curl -fL --retry 3 -m 1800 -o "$2.part" "$1" && mv "$2.part" "$2"
+    # Large images (the Debian ISO is ~3.7 GB) take a while on a slow link, so there is no total time limit: a transfer
+    # gives up only after a minute below 10 kB/s. A partial .part is resumed, by a retry and by the next run.
+    curl -fL --retry 3 -C - --speed-limit 10240 --speed-time 60 -o "$2.part" "$1" && mv "$2.part" "$2"
 }
 
-verify_sha256() { # verify_sha256 <file> <SHA256SUMS url> <name in sums>
+verify_sha256() { # verify_sha256 <file> <SHA256SUMS url> <name in sums> [download url]
     [[ $DRY_RUN -eq 1 ]] && return 0
     local want got
     want=$(curl -fsL -m 60 "$2" | awk -v n="*$3" '$2==n || $2==substr(n,2) {print $1}' | head -1)
     [[ -n "$want" ]] || die "no checksum for $3 at $2"
     got=$(sha256sum "$1" | awk '{print $1}')
+    # A release URL moves to each new build, so a copy cached from an earlier run stops matching its SHA256SUMS.
+    # With the download url, the stale copy is fetched again once instead of failing this run.
+    if [[ "$want" != "$got" && -n "${4:-}" ]]; then
+        rm -f "$1"
+        warn "the cached $3 doesn't match the current checksums (likely a newer upstream build); downloading it again"
+        fetch "$4" "$1" || die "could not download $3 again"
+        got=$(sha256sum "$1" | awk '{print $1}')
+    fi
     [[ "$want" == "$got" ]] || { rm -f "$1"; die "checksum mismatch for $3 (deleted the download)"; }
     ok "checksum verified: $3"
 }
@@ -631,12 +808,91 @@ record_vm() { # record_vm <vm>: remember the VM and the UUID it was created with
         '.vms |= (if any(.[]; .name == $n) then map(if .name == $n then .uuid = $u else . end) else . + [{"name":$n,"uuid":$u}] end)'
 }
 
+# Debian live Xfce: an empty VM booting the ISO to a desktop, like TinyCore's but sized for a desktop
+seed_debian() {
+    local name iso ds_iso
+    # an existing VM keeps the ISO it boots; checking for a newer release would upload ~3.7 GB more on every point release
+    if vm_exists "$NAME_DEBIAN"; then
+        warn_unowned "$NAME_DEBIAN"
+        if ensure_powered_on "$NAME_DEBIAN"; then ok "$NAME_DEBIAN ready (boots to the live desktop)"; fi
+        return 0
+    fi
+    if [[ $DRY_RUN -eq 1 ]]; then name="debian-live-<current>-amd64-xfce.iso"
+    else
+        name=$(curl -fsL -m 60 "$DEBIAN_LIVE_BASE/SHA256SUMS" | awk '{sub(/^\*/, "", $2); print $2}' | grep -E "$DEBIAN_LIVE_PATTERN" | head -1) || true
+        [[ -n "$name" ]] || { warn "no live Xfce ISO listed at $DEBIAN_LIVE_BASE/SHA256SUMS; skipped $NAME_DEBIAN"; return 0; }
+    fi
+    iso="$CACHE_DIR/$name"; ds_iso="$SDDC_CASTER_DIR/iso/$name"
+    fetch "$DEBIAN_LIVE_BASE/$name" "$iso" || { warn "could not download $name; skipped $NAME_DEBIAN"; return 0; }
+    [[ $DRY_RUN -eq 1 || -s "$iso" ]] && verify_sha256 "$iso" "$DEBIAN_LIVE_BASE/SHA256SUMS" "$name" "$DEBIAN_LIVE_BASE/$name"
+    if ! ds_file_exists "$ds_iso"; then
+        vc_write "$ds_iso" datastore.upload -ds "$DS_NAME" "$iso" "$ds_iso"
+        state_update --arg p "$ds_iso" '.files += [$p] | .files |= unique'
+    fi
+    # debian11_64Guest, not debian12: the cluster makes vmx-19 VMs, and debian12_64Guest needs vmx-20, so no host would run it.
+    vc_write "$NAME_DEBIAN" vm.create -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" \
+        -c 2 -m 2048 -g debian11_64Guest -net "$SDDC_VM_NETWORK" -on=false -disk 1GB -iso "[$DS_NAME] $ds_iso" "$NAME_DEBIAN"
+    record_vm "$NAME_DEBIAN"
+    if ensure_powered_on "$NAME_DEBIAN"; then ok "$NAME_DEBIAN ready (boots to the live desktop)"; fi
+}
+
+# Ubuntu cloud image: the one seed VM with VMware Tools, so Player VM API tasks run on it with no manual step. The OVA's
+# NIC is dropped before import: the sandbox network "none" is on no host, which vm.create accepts but an OVF import
+# refuses, and tasks need no network. cloud-init sets the login from user-data, never expiring it: a guest operation
+# can't change an expired password. The password is fixed and public, like the other dev VMs', and the VM is on no
+# network.
+UBUNTU_USER=ubuntu UBUNTU_PASSWORD=password
+seed_ubuntu() {
+    local ova="$CACHE_DIR/$UBUNTU_OVA" dir="$CACHE_DIR/ubuntu-ovf" opts="$CACHE_DIR/ubuntu-import-options.json" ovf ud
+    fetch "$UBUNTU_BASE/$UBUNTU_OVA" "$ova"; [[ -s "$ova" ]] && verify_sha256 "$ova" "$UBUNTU_BASE/SHA256SUMS" "$UBUNTU_OVA" "$UBUNTU_BASE/$UBUNTU_OVA"
+    if vm_exists "$NAME_UBUNTU"; then
+        warn_unowned "$NAME_UBUNTU"
+        if [[ "$(vm_prop "$NAME_UBUNTU" config.template)" == true ]]; then
+            warn "$NAME_UBUNTU is a template from an older setup; run clean, then setup, to replace it with a running VM"
+            return 0
+        fi
+    else
+        ovf="$dir/ubuntu.ovf"
+        if [[ $DRY_RUN -eq 0 ]]; then
+            rm -rf "$dir"; mkdir -p "$dir"
+            tar -xf "$ova" -C "$dir" || { warn "could not unpack $UBUNTU_OVA; skipped $NAME_UBUNTU"; return 0; }
+            # the manifest no longer matches once the descriptor is edited, and govc checks it when present
+            rm -f "$dir"/*.mf
+            local -a found; mapfile -t found < <(compgen -G "$dir/*.ovf" || true)
+            [[ ${#found[@]} -eq 1 ]] || { warn "$UBUNTU_OVA does not hold one OVF descriptor; skipped $NAME_UBUNTU"; return 0; }
+            drop_ovf_nic "${found[0]}" > "$ovf" && rm -f "${found[0]}"
+            ud=$(printf '#cloud-config\nchpasswd:\n  expire: false\n  users:\n    - {name: %s, password: %s, type: text}\n' \
+                "$UBUNTU_USER" "$UBUNTU_PASSWORD" | base64 -w0)
+            govc_run import.spec "$ovf" | jq --arg n "$NAME_UBUNTU" --arg ud "$ud" '.NetworkMapping = [] | .PowerOn = false
+                | .MarkAsTemplate = false | .Name = $n
+                | .PropertyMapping |= map(if .Key == "user-data" then .Value = $ud
+                    elif .Key == "hostname" or .Key == "instance-id" then .Value = $n else . end)' > "$opts"
+        fi
+        if vc_write "$NAME_UBUNTU" import.ovf -options "$opts" -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" -name "$NAME_UBUNTU" "$ovf"; then
+            record_vm "$NAME_UBUNTU"
+        else
+            warn "$NAME_UBUNTU was not imported; its disk goes to an ESXi host, so check preflight's ESXi line (SDDC_HOST_PROXY); skipped"
+            return 0
+        fi
+    fi
+    if ensure_powered_on "$NAME_UBUNTU"; then ok "$NAME_UBUNTU ready (tasks log in as $UBUNTU_USER/$UBUNTU_PASSWORD about a minute after boot, once cloud-init sets it)"; fi
+}
+
+# drop_ovf_nic <ovf>: prints the descriptor without its NetworkSection and its Ethernet Item (rasd:ResourceType 10)
+drop_ovf_nic() {
+    awk '/<NetworkSection[ >]/ { skip = 1 } skip { if (/<\/NetworkSection>/) skip = 0; next }
+         /<Item[ >]/ { buf = $0 "\n"; initem = 1; nic = 0; next }
+         initem { buf = buf $0 "\n"; if (/<rasd:ResourceType>10<\/rasd:ResourceType>/) nic = 1
+                  if (/<\/Item>/) { initem = 0; if (!nic) printf "%s", buf } ; next }
+         { print }' "$1"
+}
+
 build_sandbox() {
     printf '\nSandbox in %s\n' "$SDDC_POOL"
     vc_write "$SDDC_DS_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_DS_DIR"
     # Both sub-folders are made here, before TopoMojo first connects: on vSAN the root is one storage object, and
     # TopoMojo may not create missing parent folders itself. ISOs here share the root's space limit (vSAN default
-    # ~255 GB), so keep only TinyCore-sized test ISOs; no large ISO libraries.
+    # ~255 GB), so keep only the seed ISOs (TinyCore, and the ~3.7 GB Debian desktop); no large ISO libraries.
     vc_write "$SDDC_CASTER_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_CASTER_DIR"
     vc_write "$SDDC_CASTER_DIR/iso" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_CASTER_DIR/iso"
     vc_write "$SDDC_TOPO_DIR" datastore.mkdir -ds "$DS_NAME" -p "$SDDC_TOPO_DIR"
@@ -668,27 +924,9 @@ build_sandbox() {
     fi
     if ensure_powered_on "$NAME_TINYCORE"; then ok "$NAME_TINYCORE ready"; fi
 
-    # Ubuntu: OVA import, marked as a template
-    local ova="$CACHE_DIR/$UBUNTU_OVA"
-    fetch "$UBUNTU_BASE/$UBUNTU_OVA" "$ova"; [[ -s "$ova" ]] && verify_sha256 "$ova" "$UBUNTU_BASE/SHA256SUMS" "$UBUNTU_OVA"
-    if ! vm_exists "$NAME_UBUNTU"; then
-        local opts="$CACHE_DIR/ubuntu-import-options.json"
-        if [[ $DRY_RUN -eq 0 ]]; then
-            govc_run import.spec "$ova" | jq --arg n "$SDDC_VM_NETWORK" '(.NetworkMapping[]?.Network) = $n | .PowerOn = false | .MarkAsTemplate = false' > "$opts"
-        fi
-        # The OVA's NIC needs a network every host can see; a failed import is a warning, not a stop, because the
-        # TinyCore VM is enough for console and firmware tests. Set SDDC_VM_NETWORK to a network the hosts share.
-        if vc_write "$NAME_UBUNTU" import.ova -options "$opts" -pool "$SDDC_GOVC_POOL" -ds "$DS_NAME" -folder "$SDDC_VM_FOLDER" -name "$NAME_UBUNTU" "$ova"; then
-            record_vm "$NAME_UBUNTU"
-            vc_write "$NAME_UBUNTU" vm.markastemplate "$SDDC_VM_FOLDER/$NAME_UBUNTU"
-            ok "$NAME_UBUNTU ready (template)"
-        else
-            warn "$NAME_UBUNTU was not imported (network '$SDDC_VM_NETWORK' is not usable by the hosts); skipped"
-        fi
-    else
-        warn_unowned "$NAME_UBUNTU"
-        ok "$NAME_UBUNTU ready (template)"
-    fi
+    [[ "$SDDC_DEBIAN" == 0 ]] || seed_debian
+
+    seed_ubuntu
 }
 
 # ------------------------------------------------------------
@@ -745,13 +983,52 @@ register_vm() { # register_vm <name> <uuid>
         '.vms |= (if any(.[]; .name == $n) then map(if .name == $n then .registered = $u else . end) else . + [{"name":$n,"registered":$u}] end)'
 }
 
+# The view's Virtual Machines app, made from Player's template and put on the Admin team. Without it Player shows the
+# view with no applications. The template is the one that opens the view's VM list in the VM UI (VM_UI; not its map,
+# and not another app such as the Dashboard, whose URLs also end in /views/<id>), preferring one that passes the theme.
+ensure_vm_app() {
+    local tid app
+    if [[ "$VIEW_ID" == dry-run ]]; then
+        api_write POST "$PLAYER_API/api/views/$VIEW_ID/applications"; api_write POST "$PLAYER_API/api/teams/$TEAM_ID/application-instances"
+        return 0
+    fi
+    api GET "$PLAYER_API/api/teams/$TEAM_ID/application-instances"
+    [[ "$API_CODE" == 200 ]] || { bad "could not read team Admin's applications (HTTP $API_CODE)"; return 0; }
+    if jq -e --arg u "${VM_UI%/}/views/$VIEW_ID" 'any(.[]; .url != null and (.url | startswith($u)) and (.url | ltrimstr($u) | test("^([?]|$)")))' <<< "$API_BODY" >/dev/null; then
+        ok "team Admin has the Virtual Machines app"; return 0
+    fi
+    api GET "$PLAYER_API/api/application-templates"
+    [[ "$API_CODE" == 200 ]] || { bad "could not read Player's application templates (HTTP $API_CODE)"; return 0; }
+    tid=$(jq -r --arg u "${VM_UI%/}/views/{viewId}" '[.[] | select(.url != null and (.url | startswith($u)) and (.url | ltrimstr($u) | test("^([?]|$)")))]
+        | (map(select(.url | contains("{theme}"))) + .)[0].id // empty' <<< "$API_BODY")
+    [[ -n "$tid" ]] || { warn "Player has no application template that opens a view's VMs; add a Virtual Machines app to the view by hand"; return 0; }
+    api GET "$PLAYER_API/api/views/$VIEW_ID/applications"
+    [[ "$API_CODE" == 200 ]] || { bad "could not read the view's applications (HTTP $API_CODE)"; return 0; }
+    app=$(jq -r --arg t "$tid" '[.[] | select(.applicationTemplateId == $t)][0].id // empty' <<< "$API_BODY")
+    if [[ -z "$app" ]]; then
+        api_write POST "$PLAYER_API/api/views/$VIEW_ID/applications" "$(jq -nc --arg t "$tid" '{applicationTemplateId:$t}')"
+        [[ "$API_CODE" =~ ^2 ]] || { bad "could not add the Virtual Machines app to the view (HTTP $API_CODE): ${API_BODY:0:160}"; return 0; }
+        app=$(jq -r '.id // empty' <<< "$API_BODY")
+    fi
+    api_write POST "$PLAYER_API/api/teams/$TEAM_ID/application-instances" "$(jq -nc --arg a "$app" '{applicationId:$a,displayOrder:0}')"
+    [[ "$API_CODE" =~ ^2 ]] || { bad "could not put the Virtual Machines app on team Admin (HTTP $API_CODE): ${API_BODY:0:160}"; return 0; }
+    wrote "added the Virtual Machines app to team Admin"
+}
+
 register_player() {
     printf '\nPlayer\n'
     get_token
-    ensure_view; ensure_team
+    ensure_view; ensure_team; ensure_vm_app
     state_update --arg v "$VIEW_ID" '.viewId=$v'
     local name uuid
-    for name in "$NAME_TINYCORE"; do   # the template is not a running VM, so only the ISO VM has a console
+    for name in "$NAME_TINYCORE" "$NAME_DEBIAN" "$NAME_UBUNTU"; do
+        # Debian and Ubuntu seeding only warn when they fail, so a missing VM of theirs is no failure here
+        if [[ "$name" != "$NAME_TINYCORE" ]]; then
+            [[ "$name" != "$NAME_DEBIAN" || "$SDDC_DEBIAN" != 0 ]] || continue
+            [[ $DRY_RUN -eq 1 ]] || vm_exists "$name" || continue
+            # an Ubuntu template left by an older setup can't run or show a console; seed_ubuntu already warned
+            [[ "$name" != "$NAME_UBUNTU" || $DRY_RUN -eq 1 || "$(vm_prop "$name" config.template)" != true ]] || continue
+        fi
         uuid=$(vm_uuid "$name")
         if [[ -n "$uuid" ]]; then register_vm "$name" "$uuid"
         elif [[ $DRY_RUN -eq 1 ]]; then printf '  dry   register %s (BIOS UUID read from vCenter)\n' "$name"
@@ -1044,6 +1321,7 @@ main() {
     parse_args "$@"
     need_tools
     case "$CMD" in
+        profile) cmd_profile ;;
         preflight) cmd_preflight ;;
         setup) cmd_setup ;;
         status) cmd_status ;;

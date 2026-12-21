@@ -101,6 +101,7 @@ declare -A RESOURCE_IDS=(
     [puppy_vm]="6fac2d5e-be7c-6e4d-ce8f-5cbe9c6daf4c"
     [alpine_vm]="7cbe3e6c-cf8e-7e5e-de9c-6ccfac7ebc5d"
     [tinycore_vm]="8ccc4f7e-dc9e-8e6f-ee0c-7edccc8fcc6e"
+    [desktop_vm]="8493f572-220f-45fe-a142-23f7dc3ca8d4"
 
     # Caster Projects
     [caster_project1]="3584598e-bebe-4ecb-9f5e-2c52a2971a68"
@@ -1380,7 +1381,7 @@ VMEOF
     log_success "TinyCore Linux template created (ID: $TINYCORE_PROXMOX_ID)"
 }
 
-# Remote-side helpers for templates built from the Debian 12 generic cloud image:
+# Remote-side helpers for templates built from the Debian 13 generic cloud image:
 # the image is imported to local-lvm and software is installed into it from the
 # host in a chroot, so a build needs internet on the Proxmox host only, not on
 # vmbr0's guests (the dev host has no DHCP or NAT there). Printed ahead of each
@@ -1392,21 +1393,26 @@ set -e
 export LC_ALL=C
 
 # The generic image, not genericcloud: the cloud kernel leaves out virtio_gpu.
-DEBIAN_IMAGE="debian-12-generic-amd64.qcow2"
-DEBIAN_URL="https://cloud.debian.org/images/cloud/bookworm/latest/${DEBIAN_IMAGE}"
+DEBIAN_IMAGE="debian-13-generic-amd64.qcow2"
+DEBIAN_URL="https://cloud.debian.org/images/cloud/trixie/latest/${DEBIAN_IMAGE}"
 IMAGE_PATH="/var/lib/vz/template/iso/${DEBIAN_IMAGE}"
 
 fetch_debian_image() {
     if [ ! -f "$IMAGE_PATH" ]; then
-        echo "Downloading Debian 12 generic image..."
+        echo "Downloading Debian 13 generic image..."
         # Download beside the target so an interrupted run is not mistaken for the image.
         wget -q --show-progress --progress=dot:giga -O "${IMAGE_PATH}.part" "$DEBIAN_URL" || { rm -f "${IMAGE_PATH}.part"; exit 1; }
         mv "${IMAGE_PATH}.part" "$IMAGE_PATH"
     fi
 }
 
+# destroy_vm_if_present VMID NAME: only a VM named NAME is destroyed; any other VM at VMID stops the build.
 destroy_vm_if_present() {
     if qm status "$1" >/dev/null 2>&1; then
+        if ! qm config "$1" | grep -qx "name: $2"; then
+            echo "VM $1 is not $2; not destroying it" >&2
+            exit 1
+        fi
         qm stop "$1" 2>/dev/null || true
         qm destroy "$1" --purge 1 2>/dev/null || true
     fi
@@ -1487,7 +1493,7 @@ CONF
 LIBEOF
 }
 
-# Debian 12 + XFCE desktop whose console can resize and share the clipboard.
+# Debian 13 + XFCE desktop whose console can resize and share the clipboard.
 # TinyCore/Alpine/Puppy run on the std VGA adapter, which cannot pass a noVNC
 # resize request to the guest, and they have no clipboard agent. This template
 # uses virtio-gpu (QEMU forwards SetDesktopSize to it) and QEMU's VNC clipboard
@@ -1498,20 +1504,37 @@ create_desktop_template() {
     log_step "Creating Debian desktop template (ID: $DESKTOP_PROXMOX_ID)..."
 
     if [ "$DRY_RUN" = "true" ]; then
-        log_info "[DRY RUN] Would create Debian 12 XFCE template (vga virtio,clipboard=vnc, agent 1, 2 GB, 2 cores)"
+        log_info "[DRY RUN] Would create Debian 13 XFCE template (vga virtio,clipboard=vnc, agent 1, 2 GB, 2 cores)"
         return 0
     fi
 
-    if ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" "qm status $DESKTOP_PROXMOX_ID >/dev/null 2>&1"; then
-        log_info "Desktop template VM $DESKTOP_PROXMOX_ID already exists, skipping"
-        return 0
+    # A build that failed part-way leaves a plain VM with the template's name; only that is rebuilt (the build
+    # destroys what is at the ID first). A finished template, or any other VM at the ID, is left alone.
+    # "absent", or "present" and the VM's name/template lines (none for an unnamed VM); a failed check stops here rather
+    # than reading as absent.
+    local existing
+    if ! existing=$(ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" \
+        "if qm status $DESKTOP_PROXMOX_ID >/dev/null 2>&1; then echo present; qm config $DESKTOP_PROXMOX_ID | grep -E '^(name|template):' || true; else echo absent; fi") \
+        || [ -z "$existing" ]; then
+        log_error "Could not check VM $DESKTOP_PROXMOX_ID on $PROXMOX_HOST; not building the desktop template"
+        return 1
+    fi
+    if [ "$existing" != "absent" ]; then
+        if grep -q '^template: 1' <<< "$existing"; then
+            log_info "Desktop template VM $DESKTOP_PROXMOX_ID already exists, skipping"
+            return 0
+        elif ! grep -qx 'name: debian-desktop-template' <<< "$existing"; then
+            log_warning "VM $DESKTOP_PROXMOX_ID is not debian-desktop-template; leaving it alone and skipping the desktop template"
+            return 0
+        fi
+        log_warning "VM $DESKTOP_PROXMOX_ID is an unfinished debian-desktop-template from a failed run; rebuilding it"
     fi
 
     { debian_template_lib; cat << 'VMEOF'; } | ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" \
         "TEMPLATE_ID='$DESKTOP_PROXMOX_ID' bash -s" || return 1
 
 fetch_debian_image
-destroy_vm_if_present ${TEMPLATE_ID}
+destroy_vm_if_present ${TEMPLATE_ID} debian-desktop-template
 
 qm create ${TEMPLATE_ID} \
   --name debian-desktop-template \
@@ -1586,7 +1609,7 @@ VMEOF
     log_success "Debian desktop template created (ID: $DESKTOP_PROXMOX_ID)"
 }
 
-# Debian 12 router for routed exercise topologies, with nothing to configure per
+# Debian 13 router for routed exercise topologies, with nothing to configure per
 # deploy. It follows the proxmox-router-gateway module's adapter contract:
 #
 #   net0          WAN, renamed "wan". DHCP client only, so it stays unaddressed
@@ -1605,20 +1628,37 @@ create_router_template() {
     log_step "Creating Debian router template (ID: $ROUTER_PROXMOX_ID)..."
 
     if [ "$DRY_RUN" = "true" ]; then
-        log_info "[DRY RUN] Would create Debian 12 router template (net0 WAN, netN = 10.10.N.1/24 + DHCP, 256 MB, 1 core)"
+        log_info "[DRY RUN] Would create Debian 13 router template (net0 WAN, netN = 10.10.N.1/24 + DHCP, 256 MB, 1 core)"
         return 0
     fi
 
-    if ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" "qm status $ROUTER_PROXMOX_ID >/dev/null 2>&1"; then
-        log_info "Router template VM $ROUTER_PROXMOX_ID already exists, skipping"
-        return 0
+    # A build that failed part-way leaves a plain VM with the template's name; only that is rebuilt (the build
+    # destroys what is at the ID first). A finished template, or any other VM at the ID, is left alone.
+    # "absent", or "present" and the VM's name/template lines (none for an unnamed VM); a failed check stops here rather
+    # than reading as absent.
+    local existing
+    if ! existing=$(ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" \
+        "if qm status $ROUTER_PROXMOX_ID >/dev/null 2>&1; then echo present; qm config $ROUTER_PROXMOX_ID | grep -E '^(name|template):' || true; else echo absent; fi") \
+        || [ -z "$existing" ]; then
+        log_error "Could not check VM $ROUTER_PROXMOX_ID on $PROXMOX_HOST; not building the router template"
+        return 1
+    fi
+    if [ "$existing" != "absent" ]; then
+        if grep -q '^template: 1' <<< "$existing"; then
+            log_info "Router template VM $ROUTER_PROXMOX_ID already exists, skipping"
+            return 0
+        elif ! grep -qx 'name: debian-router-template' <<< "$existing"; then
+            log_warning "VM $ROUTER_PROXMOX_ID is not debian-router-template; leaving it alone and skipping the router template"
+            return 0
+        fi
+        log_warning "VM $ROUTER_PROXMOX_ID is an unfinished debian-router-template from a failed run; rebuilding it"
     fi
 
     { debian_template_lib; cat << 'VMEOF'; } | ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" \
         "TEMPLATE_ID='$ROUTER_PROXMOX_ID' bash -s" || return 1
 
 fetch_debian_image
-destroy_vm_if_present ${TEMPLATE_ID}
+destroy_vm_if_present ${TEMPLATE_ID} debian-router-template
 
 qm create ${TEMPLATE_ID} \
   --name debian-router-template \
@@ -3432,6 +3472,12 @@ create_player_view_live() {
     local existing_id=$(resource_exists "player-view" "$view_name")
     if [ -n "$existing_id" ]; then
         log_success "Player view already exists: $existing_id"
+        [ "$DRY_RUN" = "true" ] && return 0
+        # A VM added to the script since the view was made is registered too; ones already there return 409.
+        local token=$(get_keycloak_token "${KEYCLOAK_CLIENTS[player]}")
+        local admin_team_id=$(curl -k -s -X GET "$PLAYER_API_URL/views/$existing_id/teams" \
+            -H "Authorization: Bearer $token" 2>/dev/null | jq -r '.[] | select(.name == "Admin") | .id' | head -1)
+        register_player_vms "$admin_team_id" "$token" || log_warning "Not every VM is registered in $view_name"
         return 0
     fi
 
@@ -3479,9 +3525,11 @@ create_player_view_live() {
         fi
 
         # Register VMs to the Admin team
-        register_player_vms "$admin_team_id" "$token"
-
-        log_success "VMs registered to live view"
+        if register_player_vms "$admin_team_id" "$token"; then
+            log_success "VMs registered to live view"
+        else
+            log_warning "Not every VM is registered in $view_name"
+        fi
         return 0
     else
         log_error "Failed to create live Player view"
@@ -3499,6 +3547,16 @@ register_player_vm() {
     if [ "$DRY_RUN" = "true" ]; then
         log_info "[DRY RUN] Would register Player VM: $vm_name (Proxmox $proxmox_id)"
         return 0
+    fi
+
+    # The template steps leave another VM at the ID alone, so it must not be registered as ours either: that would put
+    # its console and power controls on the Admin team. A failed check skips the VM too.
+    local actual
+    actual=$(ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no "$PROXMOX_USER@$PROXMOX_HOST" \
+        "qm config $proxmox_id 2>/dev/null | sed -n 's/^name: //p'" 2>/dev/null) || actual=""
+    if [ "$actual" != "$vm_name" ]; then
+        log_warning "Not registering $vm_name: Proxmox VM $proxmox_id is ${actual:-missing or unreadable}"
+        return 1
     fi
 
     local response=$(curl -k -s -w "\n%{http_code}" -X POST "$VM_API_URL/vms" \
@@ -3520,7 +3578,8 @@ register_player_vm() {
     if [ "$http_code" = "200" ] || [ "$http_code" = "201" ]; then
         log_success "Registered VM: $vm_name (Proxmox ID $proxmox_id)"
         return 0
-    elif [ "$http_code" = "409" ]; then
+    # Player VM API answers an existing id with 403 "Vm already exists", not 409.
+    elif [ "$http_code" = "409" ] || { [ "$http_code" = "403" ] && [ "$(echo "$body" | jq -r '.title // empty' 2>/dev/null)" = "Vm already exists" ]; }; then
         log_success "VM already registered: $vm_name"
         return 0
     else
@@ -3544,13 +3603,15 @@ register_player_vms() {
     register_player_vm "${RESOURCE_IDS[puppy_vm]}" "puppy-test" "$PUPPY_PROXMOX_ID" "$admin_team_id" "$token" || failures=$((failures + 1))
     register_player_vm "${RESOURCE_IDS[alpine_vm]}" "alpine-linux-template" "$ALPINE_PROXMOX_ID" "$admin_team_id" "$token" || failures=$((failures + 1))
     register_player_vm "${RESOURCE_IDS[tinycore_vm]}" "tinycore-linux-template" "$TINYCORE_PROXMOX_ID" "$admin_team_id" "$token" || failures=$((failures + 1))
+    # The desktop is the one test VM whose console resizes and shares the clipboard (see create_desktop_template).
+    register_player_vm "${RESOURCE_IDS[desktop_vm]}" "debian-desktop-template" "$DESKTOP_PROXMOX_ID" "$admin_team_id" "$token" || failures=$((failures + 1))
 
     if [ "$failures" -gt 0 ]; then
         log_error "$failures VM(s) failed to register"
         return 1
     fi
 
-    log_success "3 VMs registered"
+    log_success "4 VMs registered"
 }
 
 # ============================================================

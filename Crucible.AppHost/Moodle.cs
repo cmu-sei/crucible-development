@@ -79,7 +79,7 @@ public static partial class BuilderExtensions
             // includes it. Launch__Moodle52 starts it on its own.
             new MoodleInstance(
                 Name: "moodle52",
-                BaseImage: "erseco/alpine-moodle:v5.2.5",
+                BaseImage: "erseco/alpine-moodle:v5.2.6",
                 Port: 8082,
                 DbResourceName: "moodle52Db",
                 DbName: "moodle52",
@@ -105,7 +105,7 @@ public static partial class BuilderExtensions
             // AddAllApplications; Launch__Moodle53 asks for it.
             new MoodleInstance(
                 Name: "moodle53",
-                BaseImage: "erseco/alpine-moodle:v5.3.1",
+                BaseImage: "erseco/alpine-moodle:v5.3.2",
                 Port: 8083,
                 DbResourceName: "moodle53Db",
                 DbName: "moodle53",
@@ -121,10 +121,10 @@ public static partial class BuilderExtensions
                 // 015-copy-plugins.sh unzips into the tree directly, so they install and
                 // upgrade even though the plugins check page lists them as unsupported.
                 //
-                // boost_union is upstream's v5.3-r3 release (2026100503), pinned by tag because
+                // boost_union is upstream's v5.3-r6 release (2026100507), pinned by tag because
                 // the marketplace API has no 5.3 build. It carries the colour mode toggle the
-                // earlier upgrade-503 commit pin was used for, and it requires Moodle 2026100501,
-                // which is 5.3.1 exactly, so it cannot load on the 5.3.0 image: bump the image
+                // earlier upgrade-503 commit pin was used for, and since v5.3-r5 it requires
+                // Moodle 2026100502 (5.3.2), so it cannot load on an older image: bump the image
                 // and this tag together. boost_dark is left out so it doesn't fight 5.3's native
                 // dark mode. An instance that already has boost_dark installed needs it
                 // uninstalled, or moodle53Db dropped, before rebuilding. An instance already
@@ -137,7 +137,7 @@ public static partial class BuilderExtensions
                     boostUnion: null,
                     boostDark: null,
                     dynamicCohorts: "2026031300",
-                    boostUnionUrl: "https://github.com/moodle-an-hochschulen/moodle-theme_boost_union/archive/refs/tags/v5.3-r3.zip")),
+                    boostUnionUrl: "https://github.com/moodle-an-hochschulen/moodle-theme_boost_union/archive/refs/tags/v5.3-r6.zip")),
         };
 
         var enabled = instances

@@ -12,7 +12,7 @@
 set -uo pipefail
 
 SCRIPT="$(cd "$(dirname "$0")/.." && pwd)/Crucible.AppHost/resources/moodle/pre_configure.sh"
-IMAGE="${1:-erseco/alpine-moodle:v5.2.5}"
+IMAGE="${1:-erseco/alpine-moodle:v5.2.6}"
 
 docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "Image $IMAGE is not pulled; pass one that is." >&2; exit 2; }
 

@@ -93,7 +93,7 @@ Each profile runs a different subset of services depending on what you're workin
 - **Default** - Launches most services (resource-intensive)
 - **Player**, **Blueprint**, **Caster**, **Steamfitter**, etc. - Focused on a single application
 - **RangerAI** - Runs Chronicle (UI on port 4320, API on 5285) and Mission Control (UI on 4330, API on 5280). Rebuild an existing dev container for the .NET 11 SDK and Aspire 17.
-- **RangerAI + Keycloak** - Sign in to either UI through the `crucible` realm. Use `admin` / `admin` for Mission Control administration. Mission Control publishes to Chronicle with its own service account. Both profiles use each app’s default SQLite database and start the shared PostgreSQL and Keycloak resources. Both also run [GraySpace](https://github.com/cmu-sei/grayspace) in its simulated mode, which needs no Proxmox (UI on port 3000, API on 8010, Prometheus on 9090, simulated router metrics on 9342). GraySpace has its own sign-in in both profiles: `admin`, `builder` or `user`, with the password `grayspace-dev`.
+- **RangerAI + Keycloak** - Sign in to either UI through the `crucible` realm. Use `admin` / `admin` for Mission Control administration. Mission Control publishes to Chronicle with its own service account. Both profiles use each app’s default SQLite database and start the shared PostgreSQL and Keycloak resources. Both also run [GraySpace](https://github.com/cmu-sei/grayspace) in its simulated mode, which needs no Proxmox (UI on port 3000, API on 8010, Prometheus on 9090, simulated router metrics on 9342). With **RangerAI + Keycloak**, GraySpace signs in through the `crucible` realm too, and a user's realm roles give their GraySpace role: `admin` / `admin` is an admin, `contentdev` a builder, and `user1` a user. With **RangerAI**, GraySpace has its own sign-in: `admin`, `builder` or `user`, with the password `grayspace-dev`.
 - **Exercise**, **TTX** - Multi-app profiles for specific workflows
 - **Moodle**, **Moodle Debug** - Moodle development, with **Moodle Debug** also attaching the PHP Xdebug listener
 - **All Apps (Stopped)** - Registers all applications and leaves unselected apps stopped. Choose Angular dev or static hosting with `DefaultUiMode`.
@@ -220,7 +220,7 @@ The dev container installs the [Codex CLI](https://developers.openai.com/codex) 
 
 Repo-managed Codex defaults live in `.devcontainer/codex/config.toml` and are mounted read-only at `/etc/codex/config.toml` inside the container. Because this is a bind mount, updates to the repo config are picked up after `git pull` and container restart.
 
-Repo-level agent instructions live in `AGENTS.md`, which both Codex CLI and Claude Code (2.1.277 or later) read natively; there is no `CLAUDE.md`. Claude Code-specific configuration (shared settings, skill symlinks, the `update-docs` command) stays in `.claude/`, which is the only project directory Claude Code reads for those.
+Repo-level agent instructions live in `AGENTS.md`, which both Codex CLI and Claude Code (2.1.277 or later) read natively; there is no `CLAUDE.md`. Claude Code-specific configuration (shared settings, skill symlinks, and the Claude Code-only `update-docs` and `create-releases` skills) stays in `.claude/`, which is the only project directory Claude Code reads for those. Other skills authored in this repo live in `.agents/skills`, so every agent sees them (see `scripts/restore-skills.sh`).
 
 Personal Codex overrides belong in `/home/vscode/.codex/config.toml`. This file is not checked in and is stored in the `crucible-dev-codex` Docker volume, along with Codex sessions, history, and auth. Do not edit `/etc/codex/config.toml` inside the container; it is repo-managed.
 
@@ -1373,7 +1373,8 @@ export KEYCLOAK_HOST='172.29.16.1'  # Optional, auto-detected
 This creates:
 - OIDC realm `keycloak-crucible` in Proxmox
 - Three role-based Proxmox groups
-- VM templates (Alpine, TinyCore, Puppy)
+- VM templates (Alpine, TinyCore, Puppy, a Debian 13 Xfce desktop, and a Debian 13 router)
+- Player VMs for Puppy, Alpine, TinyCore and the desktop, on the Admin team
 - TopoMojo, Caster, Player, Alloy resources
 
 ### Proxmox OIDC Login Flow
