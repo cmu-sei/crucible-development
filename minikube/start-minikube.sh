@@ -126,6 +126,14 @@ setup_caster_certs() {
   fi
 }
 
+# The Terraform CLI configuration Caster's jobs read (TF_CLI_CONFIG_FILE in AppHost.cs).
+setup_caster_terraformrc() {
+  echo "Regenerating caster-terraformrc ConfigMap..."
+  kubectl create configmap caster-terraformrc \
+    --from-file=terraformrc="${REPO_ROOT}/minikube/caster-terraformrc" \
+    --dry-run=client -o yaml | kubectl apply -f -
+}
+
 # -----------------------------------------------------------------------------
 # Minikube Start
 # -----------------------------------------------------------------------------
@@ -233,3 +241,4 @@ fi
 log_header "Setting up TLS secrets and CA certificates"
 setup_tls_and_ca_secrets
 setup_caster_certs
+setup_caster_terraformrc

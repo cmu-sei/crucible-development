@@ -5,7 +5,7 @@
 # Show git dirty status in zsh prompt
 git config devcontainers-theme.show-dirty 1
 
-mkdir -p /mnt/data/terraform/root
+mkdir -p /mnt/data/terraform/root /mnt/data/terraform/plugin-cache /mnt/data/terraform/plugins
 sudo chown -R $(whoami): /home/vscode/.microsoft
 sudo chown -R $(whoami): /mnt/data/
 sudo chown -R $(whoami): /home/vscode/.nuget

@@ -608,7 +608,12 @@ public static partial class BuilderExtensions
             .WithEnvironment("Terraform__KubernetesJobs__ConfigMaps__0__Name", "caster-certs")
             .WithEnvironment("Terraform__KubernetesJobs__ConfigMaps__0__MountPath", "/usr/local/share/ca-certificates")
             .WithEnvironment("Terraform__EnvironmentVariables__Direct__SSL_CERT_DIR", "/etc/ssl/certs:/usr/local/share/ca-certificates")
-            .WithEnvironment("Terraform__EnvironmentVariables__Direct__TF_CLI_CONFIG_FILE", "/terraform/terraformrc");
+            // The jobs' Terraform CLI configuration (minikube/caster-terraformrc), from a ConfigMap
+            // rather than the shared volume, whose root jobs don't mount.
+            .WithEnvironment("Terraform__KubernetesJobs__ConfigMaps__1__Name", "caster-terraformrc")
+            .WithEnvironment("Terraform__KubernetesJobs__ConfigMaps__1__MountPath", "/etc/caster/terraformrc")
+            .WithEnvironment("Terraform__KubernetesJobs__ConfigMaps__1__SubPath", "terraformrc")
+            .WithEnvironment("Terraform__EnvironmentVariables__Direct__TF_CLI_CONFIG_FILE", "/etc/caster/terraformrc");
 
         casterApi.WithApiConfig(builder.AppHostDirectory, options.ApiConfig, required: IsEnabled(casterMode));
 
