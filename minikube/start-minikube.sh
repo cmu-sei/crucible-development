@@ -126,8 +126,15 @@ setup_caster_certs() {
   fi
 }
 
-# The Terraform CLI configuration Caster's jobs read (TF_CLI_CONFIG_FILE in AppHost.cs).
+# The Terraform CLI configuration Caster's jobs read (TF_CLI_CONFIG_FILE in AppHost.cs), and the shared
+# folders it and the jobs' mounts name.
 setup_caster_terraformrc() {
+  mkdir -p /mnt/data/terraform/plugin-cache /mnt/data/terraform/plugins
+
+  if [[ -f /mnt/data/terraform/terraformrc ]]; then
+    log_warn "/mnt/data/terraform/terraformrc is no longer read; Caster's jobs use minikube/caster-terraformrc. Move any settings you need there."
+  fi
+
   echo "Regenerating caster-terraformrc ConfigMap..."
   kubectl create configmap caster-terraformrc \
     --from-file=terraformrc="${REPO_ROOT}/minikube/caster-terraformrc" \
