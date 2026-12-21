@@ -36,7 +36,7 @@ curl -fsS http://localhost:8010/health >/dev/null
 status=$(curl -sS --output /dev/null --write-out '%{http_code}' http://localhost:3000/api/v1/deployments)
 [[ $status == 401 ]] || { echo "GraySpace's deployments returned $status without a sign-in, expected 401" >&2; exit 1; }
 # The app switchers and the dashboard's Swagger link use the ports the apps have here.
-switcher='map({(.id): .url}) | add | .["scenario-builder"] == "http://localhost:4330" and
+switcher='map({(.id): .url}) | add | .["mission-control"] == "http://localhost:4330" and
   .grayspace == "http://localhost:3000" and .chronicle == "http://localhost:4320"'
 # A GraySpace checkout predating Keycloak sign-in (grayspace#18) keeps local accounts even under
 # RangerAI + Keycloak, as the AppHost does, so key off the same control/oidc.py the AppHost checks.
@@ -102,8 +102,25 @@ if [[ ${2:-} == keycloak ]]; then
     fi
   }
   check_login 4320 chronicle.ui
-  check_login 4330 scenario-builder.ui
-  echo "RangerAI $mode UI routes, anonymous access checks and Keycloak login redirects passed."
+  check_login 4330 mission-control.ui
+
+  token_url=https://localhost:8443/realms/crucible/protocol/openid-connect/token
+  user_token() {
+    curl -kfsS -d grant_type=password -d client_id=mission-control.ui \
+      -d username="$1" --data-urlencode password="$2" "$token_url" | jq -er .access_token
+  }
+  # The realm's Administrator role makes admin a Mission Control administrator.
+  admin_token=$(user_token admin admin)
+  curl -fsS -H "Authorization: Bearer $admin_token" http://localhost:4330/api/me |
+    jq -e '.user == "admin" and .admin == true and .mode == "Keycloak"' >/dev/null
+  curl -fsS -H "Authorization: Bearer $admin_token" http://localhost:4330/api/admin/scenario-types | jq -e 'type == "array"' >/dev/null
+
+  # Mission Control's service account, as AppHost.cs configures it, can publish to Chronicle (the Integration role).
+  service_token=$(curl -kfsS -d grant_type=client_credentials -d client_id=mission-control.service \
+    -d client_secret=f1d58ac0e58a3ab290d22ecd064a54dd "$token_url" | jq -er .access_token)
+  curl -fsS -H "Authorization: Bearer $service_token" http://localhost:4320/api/me |
+    jq -e '.permissions | index("CreateRecords") and index("PublishEntries")' >/dev/null
+  echo "RangerAI $mode UI routes, anonymous access checks, Keycloak login redirects, roles and service account passed."
   exit 0
 fi
 
