@@ -245,7 +245,7 @@ If the app lacks dependencies or its Angular release ships no guide, the CLI can
 
 When you ask Claude Code or Codex to open a PR, it has the change reviewed independently first, then opens the PR with a release-notes description and a `risk:low`, `risk:medium` or `risk:high` label. A high-risk PR also gets a `risk-reason:` label saying why: `auth`, `data` (migrations and other irreversible data changes), `realm` (Keycloak), or `score` when the category ratings alone made it high. You can also ask an agent for a review on its own, of a branch, your uncommitted changes, or anyone's PR.
 
-Agents can't open a PR that skipped the review. To open one anyway, run `gh pr create` yourself in a terminal.
+Agents can't open a PR that skipped the review, or one that overlaps an open PR (same branch, commit or files) until they've recorded how the two changes differ. If an open PR already makes the change, the agent tells you and offers to update that one. To open one anyway, run `gh pr create` yourself in a terminal.
 
 Each review runs in its own session, so it isn't anchored on the author's reasoning, and Medium and High also get a reviewer from the other vendor's model:
 

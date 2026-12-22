@@ -5,7 +5,8 @@
 """PreToolUse gate for agent-created PRs (Claude Code and Codex CLI).
 
 Reads the hook's JSON on stdin. For `gh pr create`/`gh pr new`, `gh stack submit` and
-`gh stack link`, prints a deny decision unless the PR went through the crucible-pr skill.
+`gh stack link`, prints a deny decision unless the PR went through the crucible-pr skill and
+every open PR that overlaps it is recorded as a different change.
 Draft or ready is the user's choice, so it isn't checked.
 Anything else gets no output, so the normal permission flow applies.
 
@@ -282,7 +283,7 @@ def check_pr_create(args, cwd):
     source = f"{owner}/{repo.split('/', 1)[1]}" if owner else repo
     try:
         lookup = subprocess.run(["git", "ls-remote", f"https://github.com/{source}.git", f"refs/heads/{head}"],
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=20)
     except subprocess.TimeoutExpired:
         deny(f"couldn't check the pushed {head} on {source} (timed out). Retry once it's reachable.")
     if lookup.returncode != 0:
@@ -292,6 +293,18 @@ def check_pr_create(args, cwd):
         deny(f"{head} isn't pushed to {source}. Push the reviewed commit first.")
     if remote[0] != head_sha:
         deny(f"the pushed {head} is at {remote[0][:7]}, not the reviewed HEAD {head_sha[:7]}. Push it first.")
+
+    # Last, and at open time, so it also catches a PR opened while this one was being reviewed.
+    try:
+        result = subprocess.run([str(RECORD_SH), "duplicates"], cwd=cwd, capture_output=True, text=True, timeout=25)
+    except subprocess.TimeoutExpired:
+        deny("couldn't check for open PRs that already make this change (timed out). Retry.")
+    if result.returncode == 1:
+        deny(f"open PRs may already make this change: {'; '.join(result.stderr.strip().splitlines())}. "
+             "Read each one's description and diff. If it makes the same change, don't open another: tell the user and "
+             "offer to update that PR. If it's a different change, run record.sh distinct <number> \"<how it differs>\".")
+    if result.returncode != 0:
+        deny(f"couldn't check for open PRs that already make this change: {result.stderr.strip()[:300]}")
 
 
 def check_stack(args):

@@ -7,6 +7,8 @@
 #   record.sh dispose <run-dir> <id> fixed|applied <commit>
 #   record.sh dispose <run-dir> <id> declined "<reason>"
 #   record.sh tests "<command>" pass|fail         record an automated test run at HEAD
+#   record.sh duplicates                          exit non-zero, listing them, if open PRs may already make this change
+#   record.sh distinct <pr-number> "<reason>"     record how a listed PR's change differs from this one
 #   record.sh finalize                            pin the record to the current HEAD and merge base
 #   record.sh check                               exit non-zero, listing problems, unless the record is complete
 #   record.sh summary                             print the PR body's Risk & Review section
@@ -118,6 +120,50 @@ case $cmd in
   tests)
     [[ $# -eq 2 && $2 =~ ^(pass|fail)$ ]] || die "usage: record.sh tests \"<command>\" pass|fail"
     need; upd --arg c "$1" --arg r "$2" --arg h "$(git rev-parse HEAD)" '.tests += [{command: $c, result: $r, commit: $h}]'
+    ;;
+
+  duplicates)
+    # Open PRs that may already make this change: they have this branch or commit as their head, or change
+    # a file this branch changes. A PR this one is stacked on, or that is stacked on it, isn't listed.
+    # The gate runs this again when the PR opens, so it also catches a PR opened during the review.
+    need
+    repo=$(jq -r .repo "$rec"); head=$(git rev-parse HEAD)
+    work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+    git -c core.quotePath=false diff --name-only --no-renames "$(git merge-base "$(base_ref)" HEAD)" HEAD >"$work/mine" \
+      || die "couldn't list this branch's changes"
+    gh pr list --repo "$repo" --state open --limit 1000 \
+      --json number,title,url,isDraft,headRefName,headRefOid,baseRefName,changedFiles,files </dev/null >"$work/prs" \
+      || die "couldn't list the open PRs in $repo"
+    # gh lists at most 100 files per PR, so get the full list for larger ones.
+    jq -r '.[] | select(.changedFiles > (.files | length)) | .number' "$work/prs" >"$work/large"
+    while read -r n; do
+      gh api --paginate "repos/$repo/pulls/$n/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' \
+        </dev/null >"$work/files" || die "couldn't list the files of PR #$n in $repo"
+      jq --argjson n "$n" --rawfile f "$work/files" \
+        'map(if .number == $n then .files = [$f | split("\n")[] | select(. != "") | {path: .}] else . end)' \
+        "$work/prs" >"$work/prs.new"
+      mv "$work/prs.new" "$work/prs"
+    done <"$work/large"
+    found=$(jq -r --arg h "$head" --arg b "$branch" --rawfile mine "$work/mine" --slurpfile rec "$rec" '
+      ($mine | split("\n") | map(select(. != ""))) as $mine
+      | $rec[0] as $r
+      | .[]
+      | ([.files[].path] | unique | map(select(. as $p | $mine | index([$p])))) as $shared
+      | "#\(.number)\(if .isDraft then " (draft)" else "" end) \(.title) [\(.headRefName)] \(.url)" as $pr
+      | if .headRefOid == $h then "\($pr): already open for this commit; update that PR instead"
+        elif .headRefName == $r.base or .baseRefName == $b then empty
+        elif (.number | tostring) as $n | $r.distinct // {} | has($n) then empty
+        elif .headRefName == $b then "\($pr): has the same branch name"
+        elif ($shared | length) > 0 then
+          "\($pr): also changes \($shared[:5] | join(", "))\(if ($shared | length) > 5 then " and \(($shared | length) - 5) more" else "" end)"
+        else empty end' "$work/prs") || die "couldn't compare the open PRs in $repo"
+    if [[ -n $found ]]; then echo "$found" >&2; exit 1; fi
+    echo "no unexplained overlap with open PRs in $repo"
+    ;;
+
+  distinct)
+    [[ $# -eq 2 && $1 =~ ^[1-9][0-9]*$ && $2 =~ [^[:space:]] ]] || die "usage: record.sh distinct <pr-number> \"<reason>\""
+    need; upd --arg n "$1" --arg r "$2" '.distinct = (.distinct // {}) + {($n): $r}'
     ;;
 
   finalize)
@@ -291,5 +337,5 @@ case $cmd in
     ;;
 
   path) echo "$rec" ;;
-  *) die "usage: record.sh init|add-run|dispose|tests|finalize|check|summary|test-changes|label|path ..." ;;
+  *) die "usage: record.sh init|add-run|dispose|tests|duplicates|distinct|finalize|check|summary|test-changes|label|path ..." ;;
 esac
