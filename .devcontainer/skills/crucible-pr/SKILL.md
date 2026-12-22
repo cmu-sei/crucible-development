@@ -22,7 +22,7 @@ The review steps use the crucible-review skill's `~/.agents/skills/crucible-revi
   4. If your task is to update a listed PR, that PR isn't a duplicate: carry on. For any other duplicate, stop: give the user its URL and offer to update that PR instead (see Existing PRs). If they want a new PR to replace it, the old one has to be closed first, and only close it if they say so.
   5. For a listed PR that makes a different change, run `record.sh distinct <number> "<how it differs>"`. If you can't tell, ask the user.
 
-  The gate runs `record.sh duplicates` again when the PR opens, and blocks it while a listed PR has no reason. New commits on that PR, or `record.sh init`, clear its reason.
+  The gate runs `record.sh duplicates` again when the PR opens, and blocks it while a listed PR has no reason. New commits on that PR, a new base, or `record.sh init` clear its reason.
 - Write a task statement to a file outside the repo: what the change is for and why, from what the user asked. Leave out your own opinion of the change, so reviewers judge it fresh.
 - For the same change across several repos, read [references/batch-mode.md](references/batch-mode.md).
 

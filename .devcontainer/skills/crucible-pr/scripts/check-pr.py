@@ -298,7 +298,8 @@ def check_pr_create(args, cwd):
         deny(f"the pushed {head} is at {remote[0][:7]}, not the reviewed HEAD {head_sha[:7]}. Push it first.")
 
     # Last, and at open time, so it also catches a PR opened while this one was being reviewed.
-    result = subprocess.run([str(RECORD_SH), "duplicates"], cwd=cwd, capture_output=True, text=True)
+    fork = ["--fork"] if owner and owner.lower() != repo.split("/", 1)[0].lower() else []
+    result = subprocess.run([str(RECORD_SH), "duplicates", *fork], cwd=cwd, capture_output=True, text=True)
     if result.returncode == 1:
         deny(f"open PRs may already make this change: {'; '.join(result.stderr.strip().splitlines())}. "
              "Read each one's description and diff. If it makes the same change, don't open another: tell the user and "

@@ -7,7 +7,8 @@
 #   record.sh dispose <run-dir> <id> fixed|applied <commit>
 #   record.sh dispose <run-dir> <id> declined "<reason>"
 #   record.sh tests "<command>" pass|fail         record an automated test run at HEAD
-#   record.sh duplicates                          exit non-zero, listing them, if open PRs may already make this change
+#   record.sh duplicates [--fork]                 exit non-zero, listing them, if open PRs may already make this change
+#                                                 (--fork: this branch is in a fork of the PR's repo)
 #   record.sh distinct <pr-number> "<reason>"     record how a listed PR's change differs from this one
 #   record.sh finalize                            pin the record to the current HEAD and merge base
 #   record.sh check                               exit non-zero, listing problems, unless the record is complete
@@ -126,50 +127,54 @@ case $cmd in
     # Open PRs that may already make this change: they have this branch or commit as their head, or change
     # a file this branch changes. A PR this one is stacked on, or that is stacked on it, isn't listed.
     # The gate runs this again when the PR opens, so it also catches a PR opened during the review.
-    need
+    [[ $# -eq 0 || ( $# -eq 1 && $1 == --fork ) ]] || die "usage: record.sh duplicates [--fork]"
+    need; fork=false; [[ $# -eq 0 ]] || fork=true
     repo=$(jq -r .repo "$rec"); head=$(git rev-parse HEAD)
     work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
     git -c core.quotePath=false diff --name-only --no-renames "$(git merge-base "$(base_ref)" HEAD)" HEAD >"$work/mine" \
       || die "couldn't list this branch's changes"
-    gh pr list --repo "$repo" --state open --limit 1000 \
+    timeout 20 gh pr list --repo "$repo" --state open --limit 1000 \
       --json number,url,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,changedFiles,files </dev/null >"$work/prs" \
       || die "couldn't list the open PRs in $repo"
     [[ $(jq length "$work/prs") -lt 1000 ]] || die "$repo has too many open PRs to list them all"
     # gh lists at most 100 files per PR, and only the new path of a renamed file, so get the full list for those PRs.
     mkdir "$work/files"
     jq -r '.[] | select(.changedFiles > (.files | length) or any(.files[]; .changeType == "RENAMED")) | .number' "$work/prs" \
-      | REPO=$repo DIR=$work/files xargs -r -P 8 -I{} sh -c 'gh api --paginate "repos/$REPO/pulls/{}/files?per_page=100" \
+      | REPO=$repo DIR=$work/files xargs -r -P 8 -I{} sh -c 'timeout 20 gh api --paginate "repos/$REPO/pulls/{}/files?per_page=100" \
           --jq ".[] | {pr: {}, path: .filename, old: .previous_filename}" >"$DIR/{}"' \
       || die "couldn't list the files of every open PR in $repo"
     find "$work/files" -type f -exec cat {} + >"$work/full"
     # Titles and branch names are left out: anyone can write them, and the agent reads this as the gate's own text.
-    found=$(jq -r --arg h "$head" --arg b "$branch" --rawfile mine "$work/mine" --slurpfile full "$work/full" --slurpfile rec "$rec" '
+    found=$(jq -r --arg h "$head" --arg b "$branch" --argjson fork "$fork" --rawfile mine "$work/mine" --slurpfile full "$work/full" --slurpfile rec "$rec" '
       ($mine | split("\n") | map(select(. != ""))) as $mine
       | $rec[0] as $r
       | .[]
-      | .number as $n
+      | .number as $n | .headRefOid as $o | .baseRefName as $t
       | ([$full[] | select(.pr == $n)] | if length > 0 then . else null end) as $all
       | ($all // .files) as $files
       | ([$files[] | .path, .old // empty] | unique | map(select(. as $p | $mine | index([$p])))) as $shared
       | "#\($n)\(if .isDraft then " (draft)" else "" end) \(.url)" as $pr
       | if .headRefOid == $h then "\($pr): already open for this commit; update that PR instead"
-        elif (.headRefName == $r.base and (.isCrossRepository | not)) or .baseRefName == $b then empty
-        elif ($r.distinct // {})[$n | tostring].head == .headRefOid then empty
+        elif (.headRefName == $r.base and (.isCrossRepository | not)) then empty
+        elif .baseRefName == $b and $b != $r.base and ($fork | not) then empty
+        elif ($r.distinct // {})[$n | tostring] | .head == $o and .base == $t then empty
         elif .headRefName == $b then "\($pr): has the same branch name"
         elif ($shared | length) > 0 then
           "\($pr): also changes \($shared[:5] | join(", "))\(if ($shared | length) > 5 then " and \(($shared | length) - 5) more" else "" end)"
         elif ($files | length) < .changedFiles then "\($pr): changes too many files to compare them all"
         else empty end' "$work/prs") || die "couldn't compare the open PRs in $repo"
+    # What each PR was when listed, so a reason only covers the version the agent was told to read.
+    upd --slurpfile prs "$work/prs" '.open_prs = ($prs[0] | map({("\(.number)"): {head: .headRefOid, base: .baseRefName}}) | add // {})'
     if [[ -n $found ]]; then echo "$found" >&2; exit 1; fi
     echo "no unexplained overlap with open PRs in $repo"
     ;;
 
   distinct)
     [[ $# -eq 2 && $1 =~ ^[1-9][0-9]*$ && $2 =~ [^[:space:]] ]] || die "usage: record.sh distinct <pr-number> \"<reason>\""
-    # Tied to the PR's current head, so new commits on it need another look.
+    # Tied to the PR's head and base when it was listed, so new commits or a retarget need another look.
     need
-    oid=$(gh pr view "$1" --repo "$(jq -r .repo "$rec")" --json headRefOid -q .headRefOid </dev/null) || die "couldn't read PR #$1"
-    upd --arg n "$1" --arg r "$2" --arg h "$oid" '.distinct = (.distinct // {}) + {($n): {head: $h, reason: $r}}'
+    jq -e --arg n "$1" '.open_prs // {} | has($n)' "$rec" >/dev/null || die "PR #$1 isn't in the last listing; run record.sh duplicates first"
+    upd --arg n "$1" --arg r "$2" '.distinct = (.distinct // {}) + {($n): (.open_prs[$n] + {reason: $r})}'
     ;;
 
   finalize)

@@ -16,8 +16,9 @@ cat >"$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 [[ -z ${GH_FAIL:-} ]] || { echo "network down" >&2; exit 1; }
 case "$1 $2" in
-  "pr list") cat "$T/prs.json" ;;
-  "pr view") jq -r '.[0].headRefOid' "$T/prs.json" ;;
+  "pr list") # Only the requested fields, as gh does.
+    while [[ $1 != --json ]]; do shift; done
+    jq --arg f "$2" 'map(with_entries(select(.key as $k | $f | split(",") | index([$k]))))' "$T/prs.json" ;;
   "api --paginate") jq -c "${@: -1}" "$T/files.json" ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
@@ -51,16 +52,17 @@ open_pr() {
     isDraft: true, isCrossRepository: $x, headRefName: $h, headRefOid: $o, baseRefName: $b, changedFiles: $c, files: [{path: $f, changeType: $t}]}]' >"$T/prs.json"
 }
 failures=0
-# The gate, with its deadline replaced when DEADLINE is set.
+# The gate as the hook runs it, or with a shorter deadline when DEADLINE is set.
 gate() {
+  if [[ -z ${DEADLINE:-} ]]; then python3 "$SCRIPTS/check-pr.py"; return; fi
   python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); sys.dont_write_bytecode = True
-gate = __import__("check-pr"); gate.DEADLINE_SECONDS = int(os.environ.get("DEADLINE", gate.DEADLINE_SECONDS)); gate.main()' "$SCRIPTS"
+gate = __import__("check-pr"); gate.DEADLINE_SECONDS = int(os.environ["DEADLINE"]); gate.main()' "$SCRIPTS"
 }
 # expect <name> <text the deny reason contains, or "" for allowed>
 expect() {
   local got
-  got=$(jq -n --arg d "$T/repo" --arg b "$T/body.md" '{cwd: $d, tool_input: {command:
-      "gh pr create --draft --repo cmu-sei/Fake.Api --base main --head dup --title t --body-file \($b)"}}' \
+  got=$(jq -n --arg d "$T/repo" --arg b "$T/body.md" --arg h "${HEAD_ARG:-dup}" '{cwd: $d, tool_input: {command:
+      "gh pr create --draft --repo cmu-sei/Fake.Api --base main --head \($h) --title t --body-file \($b)"}}' \
     | gate | jq -r '.hookSpecificOutput | "\(.permissionDecision): \(.permissionDecisionReason)"')
   if [[ -n $2 && $got == "deny: "*"$2"* ]] || [[ -z $2 && -z $got ]]; then echo "ok: $1"
   else echo "FAIL: $1: ${got:-allowed}"; failures=$((failures + 1)); fi
@@ -73,6 +75,8 @@ echo '[]' >"$T/prs.json";              expect "no open PRs: allowed" ""
 open_pr other abc main b.txt;          expect "unrelated files: allowed" ""
 open_pr main abc other a.txt;          expect "the PR this is stacked on: allowed" ""
 open_pr child abc dup a.txt;           expect "a PR stacked on this: allowed" ""
+HEAD_ARG=me:dup;                       expect "based on a same-named branch, but this is in a fork: denied" "also changes a.txt"
+HEAD_ARG=cmu-sei:dup;                  expect "a PR stacked on this, with the owner given: allowed" ""; unset HEAD_ARG
 open_pr dup abc main b.txt;            expect "same branch name: denied" "has the same branch name"
 open_pr main abc main a.txt 1 MODIFIED true; expect "a fork's own main branch: denied" "also changes a.txt"
 echo '[{"filename": "z"}, {"filename": "a.txt"}]' >"$T/files.json"
@@ -81,14 +85,32 @@ echo '[{"filename": "z"}]' >"$T/files.json"
 open_pr other abc main b.txt 2;        expect "too many files to compare: denied" "too many files"
 echo '[{"filename": "new.txt", "previous_filename": "a.txt"}]' >"$T/files.json"
 open_pr other abc main new.txt 1 RENAMED; expect "renamed from a shared file: denied" "also changes a.txt"
-export GIT_DELAY=5 DEADLINE=1;         expect "checks run past the deadline: denied" "took too long"; unset GIT_DELAY DEADLINE
+export GIT_DELAY=3 DEADLINE=1;         expect "checks run past the deadline: denied" "took too long"; unset GIT_DELAY DEADLINE
 open_pr other abc main a.txt;          expect "shared file: denied" "also changes a.txt"
 export GH_FAIL=1; expect "GitHub unreachable: denied" "couldn't check for open PRs"; unset GH_FAIL
 if record distinct 7 " " 2>/dev/null; then echo "FAIL: blank reason accepted"; failures=$((failures + 1)); else echo "ok: blank reason rejected"; fi
 record distinct 7 "different change";  expect "recorded as distinct: allowed" ""
 open_pr other def main a.txt;          expect "new commits on a distinct PR: denied" "also changes a.txt"
+open_pr other abc release a.txt;       expect "a distinct PR moved to another base: denied" "also changes a.txt"
 open_pr dup "$head" other a.txt;       expect "same commit, even if recorded as distinct: denied" "already open for this commit"
 new_record; open_pr other abc main a.txt; expect "a new record clears the reasons: denied" "also changes a.txt"
+jq -n '[range(1000) | {number: ., files: []}]' >"$T/prs.json"
+expect "more PRs than one listing returns: denied" "too many open PRs"
+
+# A branch with the same name as the base (a fork's main) isn't the parent of every PR into that base.
+open_pr other abc main a.txt
+git checkout -q -B main; git update-ref refs/remotes/origin/main HEAD~1; record init main claude cmu-sei/Fake.Api >/dev/null
+listed=$(record duplicates 2>&1) || true
+if [[ $listed == *"also changes a.txt"* ]]; then echo "ok: branch named like its base: listed"
+else echo "FAIL: branch named like its base: not listed"; failures=$((failures + 1)); fi
+
+# The gate has to answer before either CLI's hook timeout.
+deadline=$(sed -n 's/^DEADLINE_SECONDS = //p' "$SCRIPTS/check-pr.py")
+for t in $(jq '.hooks.PreToolUse[].hooks[].timeout' "$SCRIPTS/../../../claude/managed-settings.json") \
+         $(sed -n 's/^timeout = //p' "$SCRIPTS/../../../codex/requirements.toml"); do
+  if [[ $deadline -lt $t ]]; then echo "ok: deadline ${deadline}s is under the ${t}s hook timeout"
+  else echo "FAIL: deadline ${deadline}s isn't under the ${t}s hook timeout"; failures=$((failures + 1)); fi
+done
 
 [[ $failures -eq 0 ]] || { echo "$failures failed"; exit 1; }
 echo "all passed"
