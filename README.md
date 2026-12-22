@@ -14,6 +14,7 @@ Development Environment for [Crucible](https://github.com/cmu-sei/crucible) - a 
   - [Keycloak Realm](#keycloak-realm)
 - [Claude Code](#claude-code)
 - [Codex CLI](#codex-cli)
+- [Angular tooling for coding agents](#angular-tooling-for-coding-agents)
 - [Agent PRs and Reviews](#agent-prs-and-reviews)
 - [Playwright Testing](#playwright-testing)
 - [GitHub CLI](#github-cli)
@@ -237,6 +238,16 @@ region = "us-east-2"
 AWS authentication uses the same `/home/vscode/.aws` mount described in [Claude Code](#claude-code), `AWS_BEARER_TOKEN_BEDROCK`, or the standard AWS SDK credential chain. Codex updates automatically on container start via `codex update`.
 
 Once the container is running with valid Bedrock credentials, run `codex` in the terminal to start Codex CLI.
+
+## Angular tooling for coding agents
+
+Start Claude Code or Codex in `/workspaces/crucible-development` to use this repo's instructions, the [Angular developer skill](https://github.com/angular/skills), and [Angular CLI MCP](https://angular.dev/ai/mcp) together. The server runs `ng mcp --read-only` from `/mnt/data/crucible` so it can discover the app repos. Aspire manages the dev servers.
+
+From the trusted workspace root, check registration with `claude mcp get angular-cli` or `codex mcp list`. Claude may ask you to approve the project server. To verify discovery, ask the agent to call `list_projects` and pass the returned `angular.json` path for an installed app to `get_best_practices`. Compare the result with the app's `node_modules/@angular/core/resources/best-practices.md` when present.
+
+The container installs the latest global Angular CLI. This setup was tested with CLI 22.3.0. Older releases can return generic guidance even for installed apps. If discovery fails or the guide looks wrong, check `ng version` from the workspace root and rebuild an outdated container. Clients that restrict MCP roots to this repo can also hide the app repos.
+
+If the app lacks dependencies or its Angular release ships no guide, the CLI can silently return its own guide. Check the Angular major in the app's lockfile and use `search_documentation` with that version.
 
 ## Agent PRs and Reviews
 

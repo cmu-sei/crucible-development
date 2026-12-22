@@ -1,0 +1,4 @@
+[mcp_servers.angular-cli]
+command = "ng"
+args = ["mcp", "--read-only"]
+cwd = "/mnt/data/crucible"

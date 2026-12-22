@@ -58,6 +58,12 @@ check phpcs      phpcs --version
 check phpcbf     phpcbf --version
 check pyyaml     python3 -c 'import yaml; print(yaml.__version__)'
 
+echo "Checking Angular MCP workspace discovery and guide selection..."
+if ! timeout 20s python3 "$(dirname "$0")/ci-check-angular-mcp.py"; then
+  echo "  FAIL  Angular MCP"
+  fail=1
+fi
+
 # The tool checks above stay offline and never contact a server. These exercise
 # the docker-in-docker daemon: dockerd answers, a container runs, and a published
 # port reaches it (containerd and the iptables backend the feature picks at
