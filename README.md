@@ -224,16 +224,6 @@ Repo-level agent instructions live in `AGENTS.md`, which both Codex CLI and Clau
 
 Personal Codex overrides belong in `/home/vscode/.codex/config.toml`. This file is not checked in and is stored in the `crucible-dev-codex` Docker volume, along with Codex sessions, history, and auth. Do not edit `/etc/codex/config.toml` inside the container; it is repo-managed.
 
-The default Codex config uses:
-
-```toml
-model = "openai.gpt-5.5"
-model_provider = "amazon-bedrock"
-
-[model_providers.amazon-bedrock.aws]
-region = "us-east-2"
-```
-
 AWS authentication uses the same `/home/vscode/.aws` mount described in [Claude Code](#claude-code), `AWS_BEARER_TOKEN_BEDROCK`, or the standard AWS SDK credential chain. Codex updates automatically on container start via `codex update`.
 
 Once the container is running with valid Bedrock credentials, run `codex` in the terminal to start Codex CLI.
