@@ -126,6 +126,18 @@ setup_caster_certs() {
   fi
 }
 
+# The Terraform CLI configuration Caster's jobs read (TF_CLI_CONFIG_FILE in AppHost.cs).
+setup_caster_terraformrc() {
+  if [[ -f /mnt/data/terraform/terraformrc ]]; then
+    log_warn "/mnt/data/terraform/terraformrc is no longer read; Caster's jobs use minikube/caster-terraformrc. Move any non-secret settings you need there (registry tokens belong in a Caster environment set as TF_TOKEN_*), then delete the old file to silence this warning."
+  fi
+
+  echo "Regenerating caster-terraformrc ConfigMap..."
+  kubectl create configmap caster-terraformrc \
+    --from-file=terraformrc="${REPO_ROOT}/minikube/caster-terraformrc" \
+    --dry-run=client -o yaml | kubectl apply -f -
+}
+
 # -----------------------------------------------------------------------------
 # Minikube Start
 # -----------------------------------------------------------------------------
@@ -209,6 +221,10 @@ EOF
 
 start_registry_mirrors
 
+# The shared Terraform folders Caster's jobs mount, made before minikube mounts their parent so Docker
+# doesn't create it as root, and on every start for containers made before they were needed.
+mkdir -p /mnt/data/terraform/root /mnt/data/terraform/plugin-cache /mnt/data/terraform/plugins
+
 log_header "Checking minikube cluster status"
 
 STATUS=$(minikube status --output json 2>/dev/null || echo '{}')
@@ -233,3 +249,4 @@ fi
 log_header "Setting up TLS secrets and CA certificates"
 setup_tls_and_ca_secrets
 setup_caster_certs
+setup_caster_terraformrc

@@ -1,0 +1,5 @@
+# Terraform CLI configuration for Caster's Kubernetes jobs; start-minikube.sh loads it into a ConfigMap.
+#
+# Don't set plugin_cache_may_break_dependency_lock_file: Caster keeps each workspace's lock file, so
+# Terraform checks cached providers against it.
+plugin_cache_dir = "/terraform/plugin-cache"
