@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -31,6 +32,8 @@ OVERRIDE_HINT = (
     "If the user wants to open it without the review, give them the exact command to run "
     "in their own terminal, where this gate doesn't apply."
 )
+# The hook is killed after 60 seconds, which Codex treats as allowed, so deny before that.
+DEADLINE_SECONDS = 50
 SEPARATORS = {"&&", "||", ";", "|", "&", "\n", "(", ")"}
 # Words that can come before the real command: shell keywords and command wrappers.
 KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time"}
@@ -283,7 +286,7 @@ def check_pr_create(args, cwd):
     source = f"{owner}/{repo.split('/', 1)[1]}" if owner else repo
     try:
         lookup = subprocess.run(["git", "ls-remote", f"https://github.com/{source}.git", f"refs/heads/{head}"],
-                                capture_output=True, text=True, timeout=20)
+                                capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
         deny(f"couldn't check the pushed {head} on {source} (timed out). Retry once it's reachable.")
     if lookup.returncode != 0:
@@ -295,10 +298,7 @@ def check_pr_create(args, cwd):
         deny(f"the pushed {head} is at {remote[0][:7]}, not the reviewed HEAD {head_sha[:7]}. Push it first.")
 
     # Last, and at open time, so it also catches a PR opened while this one was being reviewed.
-    try:
-        result = subprocess.run([str(RECORD_SH), "duplicates"], cwd=cwd, capture_output=True, text=True, timeout=25)
-    except subprocess.TimeoutExpired:
-        deny("couldn't check for open PRs that already make this change (timed out). Retry.")
+    result = subprocess.run([str(RECORD_SH), "duplicates"], cwd=cwd, capture_output=True, text=True)
     if result.returncode == 1:
         deny(f"open PRs may already make this change: {'; '.join(result.stderr.strip().splitlines())}. "
              "Read each one's description and diff. If it makes the same change, don't open another: tell the user and "
@@ -359,6 +359,8 @@ def check_command(command, cwd, depth=0):
 
 
 def main():
+    signal.signal(signal.SIGALRM, lambda *_: deny("the checks took too long. Retry, with one gh pr create per command."))
+    signal.alarm(DEADLINE_SECONDS)
     event = json.load(sys.stdin)
     command = (event.get("tool_input") or {}).get("command") or ""
     cwd = event.get("cwd") or os.getcwd()

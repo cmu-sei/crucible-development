@@ -132,30 +132,33 @@ case $cmd in
     git -c core.quotePath=false diff --name-only --no-renames "$(git merge-base "$(base_ref)" HEAD)" HEAD >"$work/mine" \
       || die "couldn't list this branch's changes"
     gh pr list --repo "$repo" --state open --limit 1000 \
-      --json number,title,url,isDraft,headRefName,headRefOid,baseRefName,changedFiles,files </dev/null >"$work/prs" \
+      --json number,url,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,changedFiles,files </dev/null >"$work/prs" \
       || die "couldn't list the open PRs in $repo"
-    # gh lists at most 100 files per PR, so get the full list for larger ones.
-    jq -r '.[] | select(.changedFiles > (.files | length)) | .number' "$work/prs" >"$work/large"
-    while read -r n; do
-      gh api --paginate "repos/$repo/pulls/$n/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' \
-        </dev/null >"$work/files" || die "couldn't list the files of PR #$n in $repo"
-      jq --argjson n "$n" --rawfile f "$work/files" \
-        'map(if .number == $n then .files = [$f | split("\n")[] | select(. != "") | {path: .}] else . end)' \
-        "$work/prs" >"$work/prs.new"
-      mv "$work/prs.new" "$work/prs"
-    done <"$work/large"
-    found=$(jq -r --arg h "$head" --arg b "$branch" --rawfile mine "$work/mine" --slurpfile rec "$rec" '
+    [[ $(jq length "$work/prs") -lt 1000 ]] || die "$repo has too many open PRs to list them all"
+    # gh lists at most 100 files per PR, and only the new path of a renamed file, so get the full list for those PRs.
+    mkdir "$work/files"
+    jq -r '.[] | select(.changedFiles > (.files | length) or any(.files[]; .changeType == "RENAMED")) | .number' "$work/prs" \
+      | REPO=$repo DIR=$work/files xargs -r -P 8 -I{} sh -c 'gh api --paginate "repos/$REPO/pulls/{}/files?per_page=100" \
+          --jq ".[] | {pr: {}, path: .filename, old: .previous_filename}" >"$DIR/{}"' \
+      || die "couldn't list the files of every open PR in $repo"
+    find "$work/files" -type f -exec cat {} + >"$work/full"
+    # Titles and branch names are left out: anyone can write them, and the agent reads this as the gate's own text.
+    found=$(jq -r --arg h "$head" --arg b "$branch" --rawfile mine "$work/mine" --slurpfile full "$work/full" --slurpfile rec "$rec" '
       ($mine | split("\n") | map(select(. != ""))) as $mine
       | $rec[0] as $r
       | .[]
-      | ([.files[].path] | unique | map(select(. as $p | $mine | index([$p])))) as $shared
-      | "#\(.number)\(if .isDraft then " (draft)" else "" end) \(.title) [\(.headRefName)] \(.url)" as $pr
+      | .number as $n
+      | ([$full[] | select(.pr == $n)] | if length > 0 then . else null end) as $all
+      | ($all // .files) as $files
+      | ([$files[] | .path, .old // empty] | unique | map(select(. as $p | $mine | index([$p])))) as $shared
+      | "#\($n)\(if .isDraft then " (draft)" else "" end) \(.url)" as $pr
       | if .headRefOid == $h then "\($pr): already open for this commit; update that PR instead"
-        elif .headRefName == $r.base or .baseRefName == $b then empty
-        elif (.number | tostring) as $n | $r.distinct // {} | has($n) then empty
+        elif (.headRefName == $r.base and (.isCrossRepository | not)) or .baseRefName == $b then empty
+        elif ($r.distinct // {})[$n | tostring].head == .headRefOid then empty
         elif .headRefName == $b then "\($pr): has the same branch name"
         elif ($shared | length) > 0 then
           "\($pr): also changes \($shared[:5] | join(", "))\(if ($shared | length) > 5 then " and \(($shared | length) - 5) more" else "" end)"
+        elif ($files | length) < .changedFiles then "\($pr): changes too many files to compare them all"
         else empty end' "$work/prs") || die "couldn't compare the open PRs in $repo"
     if [[ -n $found ]]; then echo "$found" >&2; exit 1; fi
     echo "no unexplained overlap with open PRs in $repo"
@@ -163,7 +166,10 @@ case $cmd in
 
   distinct)
     [[ $# -eq 2 && $1 =~ ^[1-9][0-9]*$ && $2 =~ [^[:space:]] ]] || die "usage: record.sh distinct <pr-number> \"<reason>\""
-    need; upd --arg n "$1" --arg r "$2" '.distinct = (.distinct // {}) + {($n): $r}'
+    # Tied to the PR's current head, so new commits on it need another look.
+    need
+    oid=$(gh pr view "$1" --repo "$(jq -r .repo "$rec")" --json headRefOid -q .headRefOid </dev/null) || die "couldn't read PR #$1"
+    upd --arg n "$1" --arg r "$2" --arg h "$oid" '.distinct = (.distinct // {}) + {($n): {head: $h, reason: $r}}'
     ;;
 
   finalize)
