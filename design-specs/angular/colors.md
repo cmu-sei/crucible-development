@@ -1,6 +1,6 @@
 # Crucible Design Specification: Application Colors
 
-**Stack assumption:** **Angular 21 + Material Design 3 (M3)**
+**Stack assumption:** **Angular 21 or later + Material Design 3 (M3)**
 
 This spec defines where each Crucible app's colors come from, how they behave in light and dark mode, and who is responsible for accessibility when the colors are changed. It assumes every app is themed with M3 (`mat.theme(...)` and the `--mat-sys-*` system tokens).
 
