@@ -4,6 +4,13 @@ Use this folder to define design specifications that all Crucible applications s
 
 Repositories should point their `AGENTS.md` / `CLAUDE.md` at this folder, so people and coding agents read the relevant specification before changing shared UI.
 
+## Adoption scope
+
+This applies to `admin-tables.md`, `ui-conventions.md`, `dates.md` and `permissions.md`.
+
+- **New and reworked pages** follow the specifications in full.
+- **Existing pages** get only low-cost accessibility and date fixes for now: a missing `aria-label`, a mouse-only control, a time shown without its zone. They do not need converting until they are reworked.
+
 ## Angular
 
 1. [colors.md](angular/colors.md) - Specification for application colors: each app's brand color, accessible light/dark mode defaults, and operator overrides.

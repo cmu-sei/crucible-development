@@ -1,6 +1,6 @@
 # Crucible Design Specification: Permissions in the UI
 
-**Applies to:** Every control, page and section in the Crucible Angular applications that depends on a user's permissions · **Stack assumption:** **Angular 21 + Material Design 3 (M3)**
+**Applies to:** Every control, page and section in the Crucible Angular applications that depends on a user's permissions · **Stack assumption:** **Angular 21 or later + Material Design 3 (M3)**
 
 It defers to:
 
@@ -24,7 +24,7 @@ The UI checks permissions only to explain and to save a round trip. The API is t
    Any other control (a `mat-select`, a checkbox, a radio) is disabled normally, and the reason is **visible text** beside it, or a labelled info button (`mdi-information`, `aria-label="Why is <control> unavailable?"`, for example "Why is Role for Jane Doe unavailable?") next to it. A read-only role in a membership list is shown as text, as in [admin-tables.md](admin-tables.md) section 11. Do not rely on a tooltip on these controls: it does not open on keyboard focus.
 3. **`disabledInteractive` does not stop a click on a button.** It removes the native `disabled` attribute, so the control's click handler must itself return when the action is not allowed (`if (!canEdit()) { return; }`), or the dialog opens and the API call is made anyway.
 4. A section or page the user cannot open is **hidden** (navigation items, routes), not disabled.
-5. A read-only list may omit the whole actions column only when every row action would be disabled for the same reason and there is no page-level action. The reason is then stated once, in the toolbar tooltip or above the list ("You can view members but not change them").
+5. A read-only list may omit the whole actions column only when every row action would be disabled for the same reason and there is no page-level action. The reason is then stated once, as text in the toolbar row or above the list ("You can view members but not change them"). **When rows are expandable the column stays**, holding only the expand button, because that button is the keyboard path to the row's detail ([admin-tables.md](admin-tables.md) section 9).
 
 ---
 
@@ -45,7 +45,7 @@ For each gated control, a spec runs with and without the permission and asserts:
 
 - With the permission, the control is enabled and the action runs.
 - Without it, the control is disabled, shows the reason (a button: as its tooltip and description; any other control: as visible text or an info button), and **clicking it makes no API call and opens no dialog**.
-- For the read-only exception (rule 5), the actions column is absent and the single explanation is shown.
+- For the read-only exception (rule 5), the single explanation is shown, and the actions column is absent, or holds only the expand button when rows are expandable.
 
 ---
 
@@ -54,6 +54,7 @@ For each gated control, a spec runs with and without the permission and asserts:
 - [ ] Gated actions are disabled with a reason, not absent.
 - [ ] Disabled buttons have `matTooltip` and `disabledInteractive` on the button itself; no wrapper `span`.
 - [ ] Other disabled controls (select, checkbox, radio) show the reason as visible text or a named info button.
+- [ ] A read-only list with expandable rows keeps the actions column and its expand button.
 - [ ] Click handlers return early when the action is not allowed.
 - [ ] Sections the user cannot open are not offered.
 - [ ] Permission info buttons are enabled, labelled and focusable.

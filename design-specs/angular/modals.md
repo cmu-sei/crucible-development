@@ -1,8 +1,8 @@
 # Crucible Design Specification: Modals & Dialogs
 
-**Status:** Active · **Applies to:** All Crucible Angular applications (Player, Caster, Alloy, Steamfitter, CITE, Gallery, Blueprint, etc.) · **Stack assumption:** **Angular 21 + Material Design 3 (M3)** (via the `@angular/material` dialog primitives)
+**Status:** Active · **Applies to:** All Crucible Angular applications (Player, Caster, Alloy, Steamfitter, CITE, Gallery, Blueprint, etc.) · **Stack assumption:** **Angular 21 or later + Material Design 3 (M3)** (via the `@angular/material` dialog primitives)
 
-This spec targets **Angular 21** and assumes every Crucible app is themed with **Material Design 3 (M3)** — i.e. `mat.theme(...)` with the `--mat-sys-*` system tokens, not the legacy Material 2 (M2) theming APIs. Wherever this document refers to "the M3 theme," "system tokens," `matButton` appearance values, or `mat.dialog-overrides()`, it is describing the Angular 21 + M3 contract. The few notes about M2 (e.g. `color="primary"`, legacy `mat-*-button` directives) exist only to flag what **not** to carry into new code; new shared code targets Angular 21 + M3.
+This spec targets **Angular 21 or later** and assumes every Crucible app is themed with **Material Design 3 (M3)** — i.e. `mat.theme(...)` with the `--mat-sys-*` system tokens, not the legacy Material 2 (M2) theming APIs. Wherever this document refers to "the M3 theme," "system tokens," `matButton` appearance values, or `mat.dialog-overrides()`, it is describing the Angular 21 or later + M3 contract. The few notes about M2 (e.g. `color="primary"`, legacy `mat-*-button` directives) exist only to flag what **not** to carry into new code; new shared code targets Angular 21 or later + M3.
 
 This specification defines one consistent contract for every modal in every Crucible app. A modal is any content presented in a Material dialog (anything opened via `MatDialog.open(...)`), whether the dialog renders a dedicated dialog component or an inline `TemplateRef`.
 

@@ -1,6 +1,6 @@
 # Crucible Design Specification: UI Conventions
 
-**Applies to:** All Crucible Angular applications that use Angular Material · **Stack assumption:** **Angular 21 + Material Design 3 (M3)**
+**Applies to:** All Crucible Angular applications that use Angular Material · **Stack assumption:** **Angular 21 or later + Material Design 3 (M3)**
 
 This spec collects the cross-cutting conventions that are neither tables nor modals: icons, loading indicators, data loading, messages, forms, typography and the top bar. It defers to the other specs and does not restate them:
 
@@ -143,13 +143,13 @@ Common structure, left to right: a home link with the app's SVG icon, the view t
 
 ## 10. Shared components
 
-The notification service (section 5, rule 8), the top bar (section 8) and the logo icon names (section 2, rule 5) are specified here as one contract so they can move into `@cmusei/crucible-common` unchanged. Until the library provides them, each app implements exactly this contract and does not keep a private variant. Once the library provides one, apps replace their copy with it. The date formatter is specified in [dates.md](dates.md) and the table toolbar in [admin-tables.md](admin-tables.md) section 14.
+The notification service (section 5, rule 8), the top bar (section 8) and the logo icon names (section 2, rule 5) are specified here as one contract so they can move into `@cmusei/crucible-common` unchanged. Until the library provides them, new and reworked code implements exactly this contract and does not add a private variant ([adoption scope](../README.md#adoption-scope)). Once the library provides one, apps replace their copy with it. The date formatter is specified in [dates.md](dates.md) and the table toolbar in [admin-tables.md](admin-tables.md) section 14.
 
 ---
 
 ## 11. How to adopt, and review checklist
 
-**How to adopt.** Take one concern at a time per PR (icons, then loading, then messages), not one page at a time. Start with the changes that remove a wrong thing (a stack trace in an error dialog, a PNG menu icon, `outline: none`), then the ones that add a pattern. Add a unit spec for the behavior you changed.
+**How to adopt.** New and reworked pages follow this spec; existing pages get only low-cost accessibility and date fixes for now ([adoption scope](../README.md#adoption-scope)). When reworking, take one concern at a time per PR (icons, then loading, then messages), not one page at a time. Start with the changes that remove a wrong thing (a stack trace in an error dialog, a PNG menu icon, `outline: none`), then the ones that add a pattern. Add a unit spec for the behavior you changed.
 
 **Checklist.**
 

@@ -1,6 +1,6 @@
 # Crucible Design Specification: Admin Pages & Tables
 
-**Applies to:** The Administration area and every list or membership page built on `mat-table` in the Crucible Angular applications · **Stack assumption:** **Angular 21 + Material Design 3 (M3)**
+**Applies to:** The Administration area and every list or membership page built on `mat-table` in the Crucible Angular applications · **Stack assumption:** **Angular 21 or later + Material Design 3 (M3)**
 
 This spec uses Angular Material's system tokens (`--mat-sys-*`), `mat-table`, `mat-sort`, `mat-paginator` and `mat-form-field`. It does not apply to UIs that do not use Angular Material. It defers to the other specs and does not restate them:
 
@@ -18,7 +18,7 @@ The aim is one contract: every admin page has the same toolbar, action order, em
 
 ## 1. Principles
 
-1. **One page, one shape.** Every admin list is: header, one toolbar row, one table that fills the rest of the page. A user who has seen one admin page can operate every other.
+1. **One page, one shape.** Every admin list is: header, one toolbar row, one table that fills the rest of the page, and its paginator at the bottom. A user who has seen one admin page can operate every other.
 2. **Material's table is the design.** Use `mat-table` with `matSort` and `mat-paginator` as shipped. Do not hand-roll `div` tables or restyle cells. Density is Material's default.
 3. **Say why, don't hide.** An action the user may not perform is shown disabled with the reason ([permissions.md](permissions.md)).
 4. **Everything a mouse can do, a keyboard can do.** Expanding a row, copying an ID, clearing a search and every row action are real buttons in the tab order.
@@ -43,7 +43,7 @@ Rules:
 2. The section icon in the sidebar item and the icon in the toolbar row are the same icon.
 3. Sections the user cannot view are not rendered in the sidebar or the content area.
 4. The sidebar arrow is `mdi-menu-right` in every app.
-5. The page host is a flex column filling the content area (`:host { display: flex; flex-direction: column; flex: 1; min-height: 0; }`). The page adds no outer scrollbar; only `.table-container` scrolls (section 6).
+5. The page host is a flex column filling the content area (`:host { display: flex; flex-direction: column; flex: 1; min-height: 0; }`). The page adds no outer scrollbar; only `.table-container` scrolls (section 6), so the toolbar row and the paginator are always visible.
 6. Sidebar order groups by purpose: the app's own data sections first, then Users, Roles, Groups.
 
 ---
@@ -54,16 +54,17 @@ One flex row above the table: `display: flex; align-items: center; gap: 8px; fle
 
 Order, left to right:
 
-1. **Section icon**: a 24px `mat-icon` colored `var(--mat-sys-primary)`, with `role="img"`, an `aria-label` naming the section, an explicit `aria-hidden="false"` (Material hides every `mat-icon` otherwise), `tabindex="0"` so the tooltip opens on keyboard focus, and a tooltip that explains the list in one sentence ("Every Project in Caster. Click a Project to see and change its memberships.").
-2. **Search field** (section 4), 300px wide.
-3. **Paginator** (section 5), immediately after the search field. Paginating from the top of the page saves vertical space.
-4. **Spacer**, then **page-level content**: status text or a control that is about the whole page, not one row.
+1. **Section icon**: a 24px `mat-icon` colored `var(--mat-sys-primary)`, with `role="img"`, an `aria-label` naming the section, and an explicit `aria-hidden="false"` (Material hides every `mat-icon` otherwise). It is not interactive: no `tabindex` and no tooltip.
+2. **Info button**: a `mat-icon-button` with `mdi-information`, `aria-label="About <section>"` ("About Projects") and `matTooltipShowDelay="0"`. Its tooltip explains the list in one sentence ("Every Project in Caster. Click a Project to see and change its memberships.") and opens on hover and on keyboard focus.
+3. **Search field** (section 4), 300px wide.
+4. **Filters**, where the list has them (section 4, rule 12).
+5. **Spacer**, then **page-level content**: status text or a control that is about the whole page, not one row.
 
 Rules:
 
-1. Page-level actions that add, upload or download rows do not live in the toolbar row. They live in the header cell of the actions column (section 7). The toolbar row holds only the section icon, the search field with its Clear Search button, the paginator, and page-level status or controls.
-2. The paginator is transparent (`background: transparent`) and does not shrink.
-3. Membership lists (section 11) use a `mat-toolbar` with two rows instead: a title row, then a search-and-paginator row.
+1. Page-level actions that add, upload or download rows do not live in the toolbar row. They live in the header cell of the actions column (section 7). The toolbar row holds only the section icon, the info button, the search field with its Clear Search button, filters, and page-level status or controls.
+2. The paginator is not in the toolbar row. It is below the table (section 5, rule 4).
+3. Membership lists (section 11) use a `mat-toolbar` with two rows instead: a title row, then a search row.
 
 ---
 
@@ -82,6 +83,7 @@ Every admin list has exactly one search field per table.
 9. **No results.** The empty-result state is in section 12.
 10. **Nested tables and membership lists.** Each has its own field, the same placeholder ("Search"), the same Clear Search, and its own paginator. Rules 4 to 7 apply to each. Field labels in a nested table or a two-list page say which list they search (section 11).
 11. **Screen readers.** The field is reachable by Tab and has an accessible name (rule 2). Changes to the result count are announced by the paginator's `role="status"` range label (Material provides this).
+12. **Filters.** A control that narrows the list by a value (a status, a type) follows the search field in the toolbar row. Each has a name saying what it filters ("Status"), combines with the search term and the other filters (a row must match all of them), returns the paginator to the first page on change, and is not persisted. Clear Search clears only the search text.
 
 ---
 
@@ -90,7 +92,7 @@ Every admin list has exactly one search field per table.
 1. Lists page in the browser: `mat-paginator` slices the list through `MatTableDataSource`.
 2. Default page size is **20** with options `[5, 10, 15, 20, 25, 50, 100, 200]` for page-level tables. Membership lists and any list nested in an expanded row use default **10** with options `[10, 25, 50, 100]`.
 3. Page size and page index are not persisted. Returning to a page starts at page 1 of the default size.
-4. The paginator is in the toolbar row (section 3).
+4. The paginator is at the **bottom**, directly below its table and outside `.table-container`, so it stays in view while the rows scroll. It is transparent (`background: transparent`) and does not shrink (`flex-shrink: 0`). Nested tables and membership lists also have theirs directly below the table.
 5. Every paginator has an `aria-label` naming its list ("Page of Projects"). Two paginators on one page never share a label.
 6. A nested table in a row detail has its own paginator, search and sort. Nested paginators are never shared with the parent.
 7. What a list call returns, and when detail loads, is in [ui-conventions.md](ui-conventions.md) section 4.
@@ -106,17 +108,15 @@ Every admin list has exactly one search field per table.
 3. Cells: `padding-right: 10px; vertical-align: middle`.
 4. Real table markup: `<table mat-table>` with `<th mat-header-cell>` and `<td mat-cell>`. Never `<mat-header-cell>`/`<mat-cell>` elements inside a native `<table>`. The browser's table semantics then apply (section 13).
 
-**Row outlines.** Every table shows a divider under **every** record, the last included, exactly once. Material draws the divider on the cells and removes it under the last row (`.mdc-data-table__row:last-child > .mat-mdc-cell { border-bottom: none }`), so every table restores it for the last row. Put the rule in each table component's styles (or raise its specificity, for example `.mat-mdc-table .mdc-data-table__row:last-child > .mat-mdc-cell`), because Material's component styles load after a global stylesheet and win at equal specificity:
+**Row dividers.** Use Material's row dividers as shipped, including none under the last row.
 
-`.mdc-data-table__row:last-child > .mat-mdc-cell { border-bottom: var(--mat-table-row-item-outline-width, 1px) solid var(--mat-table-row-item-outline-color, var(--mat-sys-outline, rgba(0, 0, 0, 0.12))); }`
-
-In a table with `multiTemplateDataRows`, each record is two rows: the data row's cells (`tr.element-row > td`) have `border-bottom-width: 0` and the detail row's cells draw the divider, so a collapsed record has one line. No style zeroes the detail cell's border.
+In a table with `multiTemplateDataRows`, each record is two rows: the data row's cells (`tr.element-row > td`) have `border-bottom-width: 0` and the detail row's cells draw the divider, so a collapsed record has one line, not two. This is the only divider style a table sets.
 
 **Columns.**
 
-1. Column order: actions first (section 7), then identity (Name), then descriptive columns, then dates last.
-2. Every column is sortable (`mat-sort-header`) except the actions column and counts that are not loaded yet. Set a default sort when the data has a natural order (`matSortActive="name" matSortDirection="asc"`). Sorting is case-insensitive for text and by underlying value for dates and numbers ([dates.md](dates.md)).
-3. A sortable header explains the column ("The Project's name", "When the Project was created, in your time zone") in `sortActionDescription` on `mat-sort-header`, which puts the description on the focusable sort button for keyboard and assistive-technology users. A `matTooltip` with the same text on the header is a mouse aid only. Columns without sorting (actions, counts not loaded yet) need no explanation. Never a native `title`, which is not shown on keyboard focus.
+1. Column order: the selection checkbox where the list has bulk actions, then actions (section 7), then identity (Name), then descriptive columns, then dates last.
+2. Every column is sortable (`mat-sort-header`) except the selection and actions columns and counts that are not loaded yet. Set a default sort when the data has a natural order (`matSortActive="name" matSortDirection="asc"`). Sorting is case-insensitive for text and by underlying value for dates and numbers ([dates.md](dates.md)).
+3. A sortable header explains the column ("The Project's name", "When the Project was created, in your time zone") in `sortActionDescription` on `mat-sort-header`, which puts the description on the focusable sort button for keyboard and assistive-technology users. A `matTooltip` with the same text on the header is a mouse aid only. Columns without sorting (selection, actions, counts not loaded yet) need no explanation. Never a native `title`, which is not shown on keyboard focus.
 4. Column header text is Title Case nouns ("Started By", "Created"). A date column is headed by the event ("Created", "Started"), not "Date".
 5. Status columns show text. Where an icon helps, it is a `mat-icon` with `role="img"`, an `aria-label`, `aria-hidden="false"` and a `matTooltip` that state the meaning. Never color or an icon alone: the text or the label carries the meaning (WCAG 1.4.1).
 6. If a cell truncates text, the full text is available as a tooltip and to assistive technology. Nothing is silently cut.
@@ -126,6 +126,12 @@ In a table with `multiTemplateDataRows`, each record is two rows: the data row's
    - Where the absence changes what the user can do or means something happened or did not ("Never synced"; a Module with no versions cannot be inserted), write words, in muted text. Red is for errors, not for an empty value.
 8. **A status and a time do not repeat each other.** A status column holds the state as an icon and a short word. A time appears once, in its own column; the status cell carries no time. Detail about a problem (an error, a warning) is a muted second line in the status cell, without a time in it. A tooltip may carry a time when it explains a state ("showing data from ...").
 
+**Bulk selection.** A list with bulk actions has a `mat-checkbox` column first, before the actions column.
+
+- Each row's checkbox has `aria-label="Select <name>"`. In a clickable row it stops click propagation, like any other control (section 7).
+- The header checkbox selects or clears the rows on the **current page** only, shows the indeterminate state when some are selected, and is labelled "Select all on this page". Changing the search term or a filter clears the selection, so a bulk action never touches a row the user has filtered out.
+- Bulk actions are in the header cell of the actions column, name the count ("Delete 3 Projects"), and are disabled with a reason while nothing is selected.
+
 **Copy-ID.** Where an operator needs to paste an ID into another system (Users and Groups lists, membership lists, any list of records with IDs), the Name or ID cell has a leading `mat-icon-button` using `ngxClipboard` with `[cbContent]="id"`, icon `mdi-content-copy`, `matTooltip` and `aria-label="Copy ID of <name>"`, `(click)="$event.stopPropagation()"`, and on success shows "Copied to clipboard" through the notification service ([ui-conventions.md](ui-conventions.md) section 5). Cloning a record uses a different icon ([ui-conventions.md](ui-conventions.md) section 2).
 
 ---
@@ -134,12 +140,12 @@ In a table with `multiTemplateDataRows`, each record is two rows: the data row's
 
 **Position and contents.**
 
-1. The actions column is **first**. Its **header cell** holds the page-level actions: Add, and where they apply Import, Upload, Download. Its **row cells** hold that row's actions. Membership lists are the exception: the actions column is last, and holds one button (Add or Remove).
+1. The actions column is **first**, or directly after the selection checkbox where there is one (section 6). Its **header cell** holds the page-level actions: Add, and where they apply Import, Upload, Download. Its **row cells** hold that row's actions. Membership lists are the exception: the actions column is last, and holds one button (Add or Remove).
 2. All actions are icon buttons: `mat-icon-button` with a **24px** icon in the header cell and in the row.
 3. Row action order: **Open** or **View**, **Edit** (`mdi-square-edit-outline`), **Copy** (clone), **Download** (`mdi-download`), **Delete** (`mdi-trash-can-outline`) last.
 4. "Open in a new tab" is a real link (`<a mat-icon-button [routerLink]="..." target="_blank">`, icon `mdi-open-in-new`, tooltip "Open &lt;name&gt; in a new tab"), not a button with a click handler.
 5. Add is `mdi-plus-circle` with tooltip and `aria-label` "Add &lt;Thing&gt;"; Import/Upload `mdi-upload`; Export/Download `mdi-download`. Icon conventions are in [ui-conventions.md](ui-conventions.md) section 2.
-6. An information button next to the Add button (`mdi-information`, `matTooltipShowDelay="0"`) explains something about the whole list. It is enabled, keyboard-focusable, labelled ("About groups"), and its tooltip opens on focus.
+6. An explanation of the whole list goes in the toolbar row's info button (section 3), not in a second one next to Add.
 
 **Accessible names.** Every icon button has an `aria-label` that names the action **and the row** ("Rename Range", "Delete Range") and a matching `matTooltip`. On a disabled button the tooltip carries the reason and the `aria-label` ends "(not available)" ([permissions.md](permissions.md)).
 
@@ -184,9 +190,10 @@ Rules:
    - Icon `mdi-chevron-down`, rotated to point up when expanded.
    - The button's click handler calls `toggle(row)` and `$event.stopPropagation()`, so a click on the button toggles the row once. Clicking elsewhere on the row also toggles it (a mouse convenience); the button is the keyboard and assistive-technology path. The `tr` carries no `aria-expanded` and no `tabindex`.
    - Why a button: a visible chevron shows at a glance which rows expand and which one is open, and it gives keyboard and assistive-technology users a named control.
+   - The button is there for every user who can see the list. A read-only list with expandable rows keeps the actions column for it ([permissions.md](permissions.md) section 2, rule 5).
 6. The detail container has the `id` the button points to, `role="region"`, and an `aria-label` naming it ("Range memberships").
 7. Focus stays on the expand button when the row opens or closes. Opening does not move focus into the detail; Tab reaches the detail's first control after the remaining focusable controls in the data row. If a user deletes the record while its detail is open, focus moves to the next row's expand button (or the Add button if none).
-8. Animation: Angular `@detailExpand` trigger, `225ms cubic-bezier(0.4, 0.0, 0.2, 1)`, between `height: '0px'` and `'*'`. Turn it off for a detail that sizes itself (a terminal), with the reason in a code comment. Respect `prefers-reduced-motion` (a Crucible requirement; section 13).
+8. Animation: CSS, applied with `animate.enter` and `animate.leave` on the element inside the `@if` (rule 2), so the closing animation finishes before Angular removes it. Each names a class that runs a `225ms cubic-bezier(0.4, 0.0, 0.2, 1)` keyframe animation of `grid-template-rows` between `0fr` and `1fr`; the element is `display: grid` and its one child has `min-height: 0; overflow: hidden`. Do not use an `@detailExpand` trigger: `@angular/animations` is deprecated. Turn the animation off for a detail that sizes itself (a terminal), with the reason in a code comment. Respect `prefers-reduced-motion` (a Crucible requirement; section 13).
 9. A nested table in the detail follows sections 4, 5 and 6 in full: its own search, sort and paginator. Nested expansion panels use Material's `mat-expansion-panel`, whose header is already a button with `aria-expanded`. Nested tables inside them are not themselves row-expandable except for one level.
 10. The detail loads by itself: the detail component takes an ID and loads what it needs (`<cas-project-memberships [projectId]>`).
 
@@ -203,7 +210,7 @@ Rules:
 
 ## 11. Two-list membership pages
 
-Membership pages show **two lists side by side** (`d-flex gap-5 justify-content-center`): the **available** list on the left, the **members** list on the right. Each list is a `mat-elevation-z8` card with a `mat-toolbar`: a title row, then a row with its own Search field and its own paginator `[10, 25, 50, 100]`, over a `mat-table` with default sort by name.
+Membership pages show **two lists side by side** (`d-flex gap-5 justify-content-center`): the **available** list on the left, the **members** list on the right. Each list is a `mat-elevation-z8` card with a `mat-toolbar`: a title row, then a row with its own Search field, over a `mat-table` with default sort by name, with its own paginator `[10, 25, 50, 100]` below the table.
 
 | | Left: available | Right: members |
 |---|---|---|
@@ -228,7 +235,7 @@ Rules:
 **Empty.** `*matNoDataRow` renders a row spanning every column (`[attr.colspan]="displayedColumns.length"`), padded 16px, in `var(--mat-sys-on-surface-variant)`. The text is different for "nothing exists" and "nothing matches":
 
 - Nothing exists: `There are no Projects yet`.
-- Nothing matches: `No Projects match "<term>"`.
+- Nothing matches: `No Projects match "<term>"`, or `No Projects match the selected filters` when a filter is set.
 
 Every table has a `*matNoDataRow` with these two messages. A table is never silently blank.
 
@@ -272,7 +279,7 @@ Every table has a `*matNoDataRow` with these two messages. A table is never sile
 1. **Dialogs.** Add, edit and confirm flows open `crucible-dialog` and follow [modals.md](modals.md). Delete is confirmed with the shared confirm service: title "Delete Project", message "Are you sure that you want to delete &lt;name&gt;?", confirm text "Delete". The confirm names the record, and the destructive button's label repeats the verb.
 2. **Forms in cells.** Inline edit follows [ui-conventions.md](ui-conventions.md) section 6.
 3. **Theming.** Use theme tokens only (`var(--mat-sys-primary)`, `--mat-sys-on-surface-variant`, `--mat-sys-error-container`); no literal hex colors ([colors.md](colors.md)). A page-level warning is a `role="status"` block in `--mat-sys-error-container` / `--mat-sys-on-error-container`.
-4. **Shared components.** The table toolbar (section icon, Search with Clear Search, paginator, spacer, page-level content), the date formatter ([dates.md](dates.md)) and the notification service ([ui-conventions.md](ui-conventions.md) section 5) are specified here as one contract so they can move into `@cmusei/crucible-common` unchanged. Until the library provides them, each app implements exactly this contract and does not keep a private variant. Once the library provides one, apps replace their copy with it.
+4. **Shared components.** The table toolbar (section icon, info button, Search with Clear Search, filters, spacer, page-level content), the date formatter ([dates.md](dates.md)) and the notification service ([ui-conventions.md](ui-conventions.md) section 5) are specified here as one contract so they can move into `@cmusei/crucible-common` unchanged. Until the library provides them, new and reworked pages implement exactly this contract and do not add a private variant ([adoption scope](../README.md#adoption-scope)). Once the library provides one, apps replace their copy with it.
 
 ---
 
@@ -280,9 +287,9 @@ Every table has a `*matNoDataRow` with these two messages. A table is never sile
 
 A page's spec, in the app's unit-test framework, covers:
 
-1. **Structure:** the toolbar row has the section icon, Search, paginator, and nothing else but page-level content; the table has the expected columns in order.
+1. **Structure:** the toolbar row has the section icon, info button, Search, any filters, and nothing else but page-level content; the paginator is below the table; the table has the expected columns in order.
 2. **Rows:** rows render with data; the empty message for "nothing exists"; the empty message for "nothing matches".
-3. **Search:** a term filters; the **match columns** are asserted (a term in a searched column matches, a term only in a hidden field does not); Clear Search resets and restores focus; the paginator returns to page 1.
+3. **Search:** a term filters; the **match columns** are asserted (a term in a searched column matches, a term only in a hidden field does not); Clear Search resets and restores focus; the paginator returns to page 1. Each filter narrows the list together with the search term.
 4. **Sort:** each sortable header sorts; dates sort by value, not text.
 5. **Dates:** see [dates.md](dates.md) section 3.
 6. **Permissions:** see [permissions.md](permissions.md) section 4.
@@ -298,8 +305,10 @@ End-to-end coverage for the same behaviors belongs in `crucible-tests`.
 
 ## 16. How to adopt
 
-1. Read this spec and [modals.md](modals.md); pick **one** admin page and bring it fully onto the rules; ship it as its own PR.
-2. Start with the safe changes: toolbar order, search field (section 4), empty and loading states, action `aria-label`s. Then the semantic changes: a keyboard-operable expand control, disabled-with-reason, dates.
+New and reworked pages follow this spec in full. Existing pages get only low-cost accessibility and date fixes for now ([adoption scope](../README.md#adoption-scope)).
+
+1. When building or reworking a page, read this spec and [modals.md](modals.md) and bring that page fully onto the rules, as its own PR.
+2. In a rework, start with the safe changes: toolbar order, search field (section 4), empty and loading states, action `aria-label`s. Then the semantic changes: a keyboard-operable expand control, disabled-with-reason, dates.
 3. Add or update the page's unit spec against section 15.
 
 ---
@@ -313,28 +322,30 @@ Page and header:
 
 Toolbar and search:
 
-- [ ] Order: section icon (`role="img"`, `aria-label`, `aria-hidden="false"`, `tabindex="0"`, tooltip), Search, paginator, spacer, page-level content only.
+- [ ] Order: section icon (`role="img"`, `aria-label`, `aria-hidden="false"`, no `tabindex`), info button with the tooltip, Search, filters, spacer, page-level content only.
 - [ ] Search has `placeholder="Search"` and `aria-label="Search"` (a list-specific `aria-label` in nested and membership lists), no leading icon; Clear Search has `aria-label` and `matTooltip`, shown only with text.
 - [ ] Filter matches the visible text, documented columns; resets to page 1.
 
 Table:
 
 - [ ] `th`/`td`, `matSort` with a default sort, sticky header, `width: 100%`, accessible name.
-- [ ] Divider under every record including the last (Material's last-row override restored).
-- [ ] Paginator default 20 with `[5, 10, 15, 20, 25, 50, 100, 200]` (nested and membership: 10 and `[10, 25, 50, 100]`); paginator has an `aria-label`.
+- [ ] Material's row dividers as shipped; one line, not two, per record in an expandable table.
+- [ ] Bulk selection, where used: checkbox column first, labelled; the header checkbox selects the current page only.
+- [ ] Paginator below the table, outside the scrolling area; default 20 with `[5, 10, 15, 20, 25, 50, 100, 200]` (nested and membership: 10 and `[10, 25, 50, 100]`); paginator has an `aria-label`.
 - [ ] Dates follow [dates.md](dates.md).
 - [ ] Row detail and per-row data load on demand; the page renders only fields the list call returns.
 
 Actions:
 
-- [ ] Actions column first; header cell holds Add and bulk actions; row order Open, Edit, Copy, Download, Delete; 24px icons.
+- [ ] Actions column first (after a selection checkbox, if any); header cell holds Add and bulk actions; row order Open, Edit, Copy, Download, Delete; 24px icons.
 - [ ] Every icon button has `aria-label` and `matTooltip` naming the row (a disabled one: the reason in the tooltip).
 - [ ] Controls in clickable rows call `stopPropagation` on click (the expand button toggles the row itself).
 - [ ] No-permission actions are disabled with a reason ([permissions.md](permissions.md)).
 
 Expansion:
 
-- [ ] The expand control is a chevron `<button>`, first in the actions column, with `aria-expanded` and `aria-controls`; detail has `id`, `role="region"`, `aria-label`; one row open at a time; detail rendered only when open.
+- [ ] The expand control is a chevron `<button>`, first in the actions column, with `aria-expanded` and `aria-controls`; detail has `id`, `role="region"`, `aria-label`; one row open at a time; detail rendered only when open. It is present for read-only users too.
+- [ ] Expand animation is CSS (`animate.enter`/`animate.leave`), not `@angular/animations`, and respects `prefers-reduced-motion`.
 - [ ] Nested table has its own search, sort, paginator.
 
 States:

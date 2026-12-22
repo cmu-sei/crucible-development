@@ -1,6 +1,6 @@
 # Crucible Design Specification: Dates and Times
 
-**Applies to:** Every date and time shown to a user in the Crucible Angular applications · **Stack assumption:** **Angular 21**
+**Applies to:** Every date and time shown to a user in the Crucible Angular applications · **Stack assumption:** **Angular 21 or later**
 
 Scenarios are designed and run with partners in different time zones, so every date and time a user reads must say which zone it is in. This spec fixes one format, one way to read API timestamps, and one formatter.
 
@@ -32,7 +32,7 @@ It defers to:
 
 ## 2. The shared formatter
 
-All Crucible apps use one formatter, so the rules above are implemented once. It belongs in `@cmusei/crucible-common`. Each app implements exactly this contract until the library provides it, so the move is a change of import and nothing else.
+All Crucible apps use one formatter, so the rules above are implemented once. It belongs in `@cmusei/crucible-common`. Until the library provides it, new and reworked pages, and date fixes on existing ones, use a formatter that implements exactly this contract ([adoption scope](../README.md#adoption-scope)), so the move is a change of import and nothing else.
 
 - `parseApiDate(value)`: the one parser (rule 5), used by the formatters and by sorting.
 - `formatDateTime(value, { seconds })`: `06 Nov 2026 16:40 EST`, or `06 Nov 2026 16:40:05 EST` with `seconds: true`.
