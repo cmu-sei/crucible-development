@@ -19,6 +19,7 @@ cat "$T/prs.json"
 STUB
 cat >"$T/bin/git" <<'STUB'
 #!/usr/bin/env bash
+[[ $1 != ls-remote || -z ${UNPUSHED:-} ]] || exit 0
 [[ $1 != ls-remote ]] || { echo "$("$REAL_GIT" -C "$T/repo" rev-parse HEAD) refs/heads/dup"; exit; }
 exec "$REAL_GIT" "$@"
 STUB
@@ -57,6 +58,9 @@ echo '[{"url": "u/7", "headRefOid": "abc"}]' >"$T/prs.json"
 expect "an open PR for another commit: allowed" ""
 echo "[{\"url\": \"u/7\", \"headRefOid\": \"abc\"}, {\"url\": \"u/8\", \"headRefOid\": \"$head\"}]" >"$T/prs.json"
 expect "an open PR for this commit: denied" "already has an open PR: u/8."
+export UNPUSHED=1
+expect "the same, before pushing: denied without asking for a push" "If the user wants a second one"
+unset UNPUSHED
 export GH_FAIL=1
 expect "GitHub unreachable: denied" "couldn't list the open PRs"
 
