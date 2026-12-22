@@ -1,4 +1,4 @@
-model = "us.openai.gpt-6.1-sol"
+model = "us.openai.gpt-6.2-sol"
 model_provider = "amazon-bedrock-runtime"
 model_reasoning_effort = "medium"
 sandbox_mode = "danger-full-access"
