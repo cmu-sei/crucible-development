@@ -140,7 +140,7 @@ case $cmd in
     # gh lists at most 100 files per PR, and only the new path of a renamed file, so get the full list for those PRs.
     mkdir "$work/files"
     jq -r '.[] | select(.changedFiles > (.files | length) or any(.files[]; .changeType == "RENAMED")) | .number' "$work/prs" \
-      | REPO=$repo DIR=$work/files xargs -r -P 8 -I{} sh -c 'timeout 20 gh api --paginate "repos/$REPO/pulls/{}/files?per_page=100" \
+      | REPO=$repo DIR=$work/files timeout 30 xargs -r -P 8 -I{} sh -c 'timeout 20 gh api --paginate "repos/$REPO/pulls/{}/files?per_page=100" \
           --jq ".[] | {pr: {}, path: .filename, old: .previous_filename}" >"$DIR/{}"' \
       || die "couldn't list the files of every open PR in $repo"
     find "$work/files" -type f -exec cat {} + >"$work/full"

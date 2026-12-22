@@ -83,6 +83,7 @@ echo '[{"filename": "z"}, {"filename": "a.txt"}]' >"$T/files.json"
 open_pr other abc main b.txt 2;        expect "shared file beyond gh's file list: denied" "also changes a.txt"
 echo '[{"filename": "z"}]' >"$T/files.json"
 open_pr other abc main b.txt 2;        expect "too many files to compare: denied" "too many files"
+record distinct 7 "different change";  expect "too many files, recorded as distinct: allowed" ""; new_record
 echo '[{"filename": "new.txt", "previous_filename": "a.txt"}]' >"$T/files.json"
 open_pr other abc main new.txt 1 RENAMED; expect "renamed from a shared file: denied" "also changes a.txt"
 export GIT_DELAY=3 DEADLINE=1;         expect "checks run past the deadline: denied" "took too long"; unset GIT_DELAY DEADLINE
@@ -106,8 +107,17 @@ else echo "FAIL: branch named like its base: not listed"; failures=$((failures +
 
 # The gate has to answer before either CLI's hook timeout.
 deadline=$(sed -n 's/^DEADLINE_SECONDS = //p' "$SCRIPTS/check-pr.py")
-for t in $(jq '.hooks.PreToolUse[].hooks[].timeout' "$SCRIPTS/../../../claude/managed-settings.json") \
-         $(sed -n 's/^timeout = //p' "$SCRIPTS/../../../codex/requirements.toml"); do
+timeouts=$(python3 - "$SCRIPTS/../../.." <<'PY'
+import json, sys, tomllib
+from pathlib import Path
+for config in (json.loads(Path(sys.argv[1], "claude/managed-settings.json").read_text()),
+               tomllib.loads(Path(sys.argv[1], "codex/requirements.toml").read_text())):
+    hooks = [h for group in config["hooks"]["PreToolUse"] for h in group["hooks"] if "check-pr.py" in h["command"]]
+    assert hooks, "no crucible-pr hook"
+    print(*(int(h["timeout"]) for h in hooks))
+PY
+)
+for t in $timeouts; do
   if [[ $deadline -lt $t ]]; then echo "ok: deadline ${deadline}s is under the ${t}s hook timeout"
   else echo "FAIL: deadline ${deadline}s isn't under the ${t}s hook timeout"; failures=$((failures + 1)); fi
 done
