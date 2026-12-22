@@ -227,12 +227,12 @@ Personal Codex overrides belong in `/home/vscode/.codex/config.toml`. This file 
 The default Codex config uses:
 
 ```toml
-model = "openai.gpt-5.5"
-model_provider = "amazon-bedrock"
-
-[model_providers.amazon-bedrock.aws]
-region = "us-east-2"
+model = "us.openai.gpt-6.2-sol"
+model_provider = "amazon-bedrock-runtime"
+model_reasoning_effort = "medium"
 ```
+
+The `amazon-bedrock-runtime` provider uses Bedrock Runtime in the container's `AWS_REGION` (`us-east-1`).
 
 AWS authentication uses the same `/home/vscode/.aws` mount described in [Claude Code](#claude-code), `AWS_BEARER_TOKEN_BEDROCK`, or the standard AWS SDK credential chain. Codex updates automatically on container start via `codex update`.
 
