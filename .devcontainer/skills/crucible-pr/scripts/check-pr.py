@@ -276,6 +276,19 @@ def check_pr_create(args, cwd):
     if absent:
         deny(f"the body is missing: {', '.join(absent)}. Follow the crucible-pr template.")
 
+    # The skill has the agent look for open PRs that make the same change. Only the certain case is blocked here.
+    try:
+        lookup = subprocess.run(["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "1000",
+                                 "--json", "url,headRefOid"], capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        deny(f"couldn't list the open PRs in {repo} (timed out). Retry once it's reachable.")
+    if lookup.returncode != 0:
+        deny(f"couldn't list the open PRs in {repo}: {lookup.stderr.strip()[:200]}")
+    same = [pr["url"] for pr in json.loads(lookup.stdout) if pr["headRefOid"] == head_sha]
+    if same:
+        deny(f"this commit already has an open PR: {', '.join(same)}. Update that PR instead of opening another. "
+             "If the user wants a second one, such as into another base, give them the command to run in their own terminal.")
+
     # gh opens the PR from the pushed branch, which must be the commit that was reviewed.
     # For a fork head (owner:branch), the branch lives in the owner's copy of the repo.
     owner, _, _ = opts["--head"].rpartition(":")
@@ -292,18 +305,6 @@ def check_pr_create(args, cwd):
         deny(f"{head} isn't pushed to {source}. Push the reviewed commit first.")
     if remote[0] != head_sha:
         deny(f"the pushed {head} is at {remote[0][:7]}, not the reviewed HEAD {head_sha[:7]}. Push it first.")
-
-    # The skill has the agent look for open PRs that make the same change. Only the certain case is blocked here.
-    try:
-        lookup = subprocess.run(["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "1000",
-                                 "--json", "url,headRefOid"], capture_output=True, text=True, timeout=20)
-    except subprocess.TimeoutExpired:
-        deny(f"couldn't list the open PRs in {repo} (timed out). Retry once it's reachable.")
-    if lookup.returncode != 0:
-        deny(f"couldn't list the open PRs in {repo}: {lookup.stderr.strip()[:200]}")
-    same = [pr["url"] for pr in json.loads(lookup.stdout) if pr["headRefOid"] == head_sha]
-    if same:
-        deny(f"this commit already has an open PR: {', '.join(same)}. Update that PR instead of opening another.")
 
 
 def check_stack(args):

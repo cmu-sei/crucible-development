@@ -14,7 +14,7 @@ mkdir "$T/bin" "$T/repo"
 cat >"$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 [[ -z ${GH_FAIL:-} ]] || { echo "network down" >&2; exit 1; }
-[[ "$1 $2" == "pr list" ]] || { echo "unexpected gh $*" >&2; exit 1; }
+[[ "$*" == "pr list --repo cmu-sei/Fake.Api --state open "* ]] || { echo "unexpected gh $*" >&2; exit 1; }
 cat "$T/prs.json"
 STUB
 cat >"$T/bin/git" <<'STUB'
