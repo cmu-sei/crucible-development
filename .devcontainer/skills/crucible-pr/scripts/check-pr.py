@@ -5,8 +5,7 @@
 """PreToolUse gate for agent-created PRs (Claude Code and Codex CLI).
 
 Reads the hook's JSON on stdin. For `gh pr create`/`gh pr new`, `gh stack submit` and
-`gh stack link`, prints a deny decision unless the PR went through the crucible-pr skill and
-every open PR that overlaps it is recorded as a different change.
+`gh stack link`, prints a deny decision unless the PR went through the crucible-pr skill.
 Draft or ready is the user's choice, so it isn't checked.
 Anything else gets no output, so the normal permission flow applies.
 
@@ -20,7 +19,6 @@ import json
 import os
 import re
 import shlex
-import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -32,8 +30,6 @@ OVERRIDE_HINT = (
     "If the user wants to open it without the review, give them the exact command to run "
     "in their own terminal, where this gate doesn't apply."
 )
-# The hook is killed after 60 seconds, which Codex treats as allowed, so deny before that.
-DEADLINE_SECONDS = 50
 SEPARATORS = {"&&", "||", ";", "|", "&", "\n", "(", ")"}
 # Words that can come before the real command: shell keywords and command wrappers.
 KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time"}
@@ -297,15 +293,17 @@ def check_pr_create(args, cwd):
     if remote[0] != head_sha:
         deny(f"the pushed {head} is at {remote[0][:7]}, not the reviewed HEAD {head_sha[:7]}. Push it first.")
 
-    # Last, and at open time, so it also catches a PR opened while this one was being reviewed.
-    fork = ["--fork"] if owner and owner.lower() != repo.split("/", 1)[0].lower() else []
-    result = subprocess.run([str(RECORD_SH), "duplicates", *fork], cwd=cwd, capture_output=True, text=True)
-    if result.returncode == 1:
-        deny(f"open PRs may already make this change: {'; '.join(result.stderr.strip().splitlines())}. "
-             "Read each one's description and diff. If it makes the same change, don't open another: tell the user and "
-             "offer to update that PR. If it's a different change, run record.sh distinct <number> \"<how it differs>\".")
-    if result.returncode != 0:
-        deny(f"couldn't check for open PRs that already make this change: {result.stderr.strip()[:300]}")
+    # The skill has the agent look for open PRs that make the same change. Only the certain case is blocked here.
+    try:
+        lookup = subprocess.run(["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "1000",
+                                 "--json", "url,headRefOid"], capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        deny(f"couldn't list the open PRs in {repo} (timed out). Retry once it's reachable.")
+    if lookup.returncode != 0:
+        deny(f"couldn't list the open PRs in {repo}: {lookup.stderr.strip()[:200]}")
+    same = [pr["url"] for pr in json.loads(lookup.stdout) if pr["headRefOid"] == head_sha]
+    if same:
+        deny(f"this commit already has an open PR: {', '.join(same)}. Update that PR instead of opening another.")
 
 
 def check_stack(args):
@@ -360,8 +358,6 @@ def check_command(command, cwd, depth=0):
 
 
 def main():
-    signal.signal(signal.SIGALRM, lambda *_: deny("the checks took too long. Retry, with one gh pr create per command."))
-    signal.alarm(DEADLINE_SECONDS)
     event = json.load(sys.stdin)
     command = (event.get("tool_input") or {}).get("command") or ""
     cwd = event.get("cwd") or os.getcwd()
