@@ -52,7 +52,7 @@ These repos are public. Don't reference internal or private material.
 
 ## Open it
 
-List the open PRs again as in "Before reviewing", in case someone opened one for this change during the review. Then push the branch if needed (never force-push unless the user says to), write the body to a temporary file outside the repo, and open it with every target explicit. Open it as a draft unless the user says otherwise:
+Repeat the duplicate check from "Before reviewing", and stop the same way if someone opened a PR for this change during the review. Otherwise, push the branch if needed (never force-push unless the user says to), write the body to a temporary file outside the repo, and open it with every target explicit. Open it as a draft unless the user says otherwise:
 
 ```bash
 gh pr create --draft --repo <owner/name> --base <base> --head <head> \
