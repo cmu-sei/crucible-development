@@ -247,7 +247,7 @@ When you ask Claude Code or Codex to open a PR, it has the change reviewed indep
 
 Before the review, and again before opening the PR, the agent looks for an open PR that already makes the change. If there is one, it tells you instead of opening another.
 
-Agents can't open a PR that skipped the review, or one for a commit that already has an open PR. To open one anyway, run `gh pr create` yourself in a terminal.
+Agents can't open a PR that skipped the review. To open one anyway, run `gh pr create` yourself in a terminal.
 
 Each review runs in its own session, so it isn't anchored on the author's reasoning, and Medium and High also get a reviewer from the other vendor's model:
 
