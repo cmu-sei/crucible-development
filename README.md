@@ -14,6 +14,7 @@ Development Environment for [Crucible](https://github.com/cmu-sei/crucible) - a 
   - [Keycloak Realm](#keycloak-realm)
 - [Claude Code](#claude-code)
 - [Codex CLI](#codex-cli)
+- [Angular tooling for coding agents](#angular-tooling-for-coding-agents)
 - [Agent PRs and Reviews](#agent-prs-and-reviews)
 - [Playwright Testing](#playwright-testing)
 - [GitHub CLI](#github-cli)
@@ -92,8 +93,8 @@ Each profile runs a different subset of services depending on what you're workin
 
 - **Default** - Launches most services (resource-intensive)
 - **Player**, **Blueprint**, **Caster**, **Steamfitter**, etc. - Focused on a single application
-- **RangerAI** - Runs Chronicle (UI on port 4320, API on 5285) and Scenario Builder (UI on 4330, API on 5280). Rebuild an existing dev container for the .NET 11 SDK and Aspire 17.
-- **RangerAI + Keycloak** - Sign in to either UI through the `crucible` realm. Use `admin` / `admin` for Scenario Builder administration. Scenario Builder publishes to Chronicle with its own service account. Both profiles use each app’s default SQLite database and start the shared PostgreSQL and Keycloak resources.
+- **RangerAI** - Runs Chronicle (UI on port 4320, API on 5285) and Mission Control (UI on 4330, API on 5280). Rebuild an existing dev container for the .NET 11 SDK and Aspire 17.
+- **RangerAI + Keycloak** - Sign in to either UI through the `crucible` realm. Use `admin` / `admin` for Mission Control administration. Mission Control publishes to Chronicle with its own service account. Both profiles use each app’s default SQLite database and start the shared PostgreSQL and Keycloak resources. Both also run [GraySpace](https://github.com/cmu-sei/grayspace) in its simulated mode, which needs no Proxmox (UI on port 3000, API on 8010, Prometheus on 9090, simulated router metrics on 9342). With **RangerAI + Keycloak**, GraySpace signs in through the `crucible` realm too, and a user's realm roles give their GraySpace role: `admin` / `admin` is an admin, `contentdev` a builder, and `user1` a user. With **RangerAI**, GraySpace has its own sign-in: `admin`, `builder` or `user`, with the password `grayspace-dev`.
 - **Exercise**, **TTX** - Multi-app profiles for specific workflows
 - **Moodle**, **Moodle Debug** - Moodle development, with **Moodle Debug** also attaching the PHP Xdebug listener
 - **All Apps (Stopped)** - Registers all applications and leaves unselected apps stopped. Choose Angular dev or static hosting with `DefaultUiMode`.
@@ -220,31 +221,54 @@ The dev container installs the [Codex CLI](https://developers.openai.com/codex) 
 
 Repo-managed Codex defaults live in `.devcontainer/codex/config.toml` and are mounted read-only at `/etc/codex/config.toml` inside the container. Because this is a bind mount, updates to the repo config are picked up after `git pull` and container restart.
 
-Repo-level agent instructions live in `AGENTS.md`, which both Codex CLI and Claude Code (2.1.277 or later) read natively; there is no `CLAUDE.md`. Claude Code-specific configuration (shared settings, skill symlinks, the `update-docs` command) stays in `.claude/`, which is the only project directory Claude Code reads for those.
+Repo-level agent instructions live in `AGENTS.md`, which both Codex CLI and Claude Code (2.1.277 or later) read natively; there is no `CLAUDE.md`. Claude Code-specific configuration (shared settings, skill symlinks, and the Claude Code-only `update-docs` and `create-releases` skills) stays in `.claude/`, which is the only project directory Claude Code reads for those. Other skills authored in this repo live in `.agents/skills`, so every agent sees them (see `scripts/restore-skills.sh`).
 
 Personal Codex overrides belong in `/home/vscode/.codex/config.toml`. This file is not checked in and is stored in the `crucible-dev-codex` Docker volume, along with Codex sessions, history, and auth. Do not edit `/etc/codex/config.toml` inside the container; it is repo-managed.
 
-The default Codex config uses:
-
-```toml
-model = "openai.gpt-5.5"
-model_provider = "amazon-bedrock"
-
-[model_providers.amazon-bedrock.aws]
-region = "us-east-2"
-```
+The default Codex config, `.devcontainer/codex/config.toml`, selects GPT-6.2 Sol (`us.openai.gpt-6.2-sol`) through the `amazon-bedrock-runtime` provider, which calls Bedrock Runtime in the container's `AWS_REGION`.
 
 AWS authentication uses the same `/home/vscode/.aws` mount described in [Claude Code](#claude-code), `AWS_BEARER_TOKEN_BEDROCK`, or the standard AWS SDK credential chain. Codex updates automatically on container start via `codex update`.
 
 Once the container is running with valid Bedrock credentials, run `codex` in the terminal to start Codex CLI.
 
+## Angular tooling for coding agents
+
+Start Claude Code or Codex in `/workspaces/crucible-development` to use this repo's instructions, the [Angular developer skill](https://github.com/angular/skills), and [Angular CLI MCP](https://angular.dev/ai/mcp) together. The server runs `ng mcp --read-only` from `/mnt/data/crucible` so it can discover the app repos. Aspire manages the dev servers.
+
+From the trusted workspace root, check registration with `claude mcp get angular-cli` or `codex mcp list`. Claude may ask you to approve the project server. To verify discovery, ask the agent to call `list_projects` and pass the returned `angular.json` path for an installed app to `get_best_practices`. Compare the result with the app's `node_modules/@angular/core/resources/best-practices.md` when present.
+
+The container installs the latest global Angular CLI. This setup was tested with CLI 22.3.0. Older releases can return generic guidance even for installed apps. If discovery fails or the guide looks wrong, check `ng version` from the workspace root and rebuild an outdated container. Clients that restrict MCP roots to this repo can also hide the app repos.
+
+If the app lacks dependencies or its Angular release ships no guide, the CLI can silently return its own guide. Check the Angular major in the app's lockfile and use `search_documentation` with that version.
+
 ## Agent PRs and Reviews
 
-When you ask Claude Code or Codex to open a PR, it has the change reviewed independently first, then opens the PR with a release-notes description and a `risk:low`, `risk:medium` or `risk:high` label. You can also ask an agent for a review on its own, of a branch, your uncommitted changes, or anyone's PR.
+When you ask Claude Code or Codex to open a PR, it has the change reviewed independently first, then opens the PR with a release-notes description and a `risk:low`, `risk:medium` or `risk:high` label. A high-risk PR also gets a `risk-reason:` label saying why: `auth`, `data` (migrations and other irreversible data changes), `realm` (Keycloak), or `score` when the category ratings alone made it high. You can also ask an agent for a review on its own, of a branch, your uncommitted changes, or anyone's PR.
 
 Agents can't open a PR that skipped the review. To open one anyway, run `gh pr create` yourself in a terminal.
 
+Each review runs in its own session, so it isn't anchored on the author's reasoning, and Medium and High also get a reviewer from the other vendor's model:
+
+```mermaid
+flowchart LR
+    ask["Ask for a PR"] --> prep["Build, test,<br/>simplify"] --> risk{"Risk"}
+    risk -->|Low| low["Claude high"]
+    risk -->|Medium| med["Claude high<br/>+ Codex"]
+    risk -->|High| high["Claude xhigh<br/>+ Codex"]
+    low & med & high --> fix["Fix or decline;<br/>re-check test changes,<br/>and at Medium/High<br/>all but minor fixes"] --> gate{"Gate"}
+    gate -->|done| pr["Draft PR<br/>+ risk label"]
+    gate -->|missing| blocked["Blocked"]
+```
+
+The Claude reviewer runs `/code-review` at the level shown. Reviewers check the change against the task, and look beyond the diff for context: whether the change still works with other code that uses what changed, existing safeguards, environment assumptions, failure modes, and existing deployments. Findings stay about what the change does, not problems elsewhere in the app. They also check that no existing test was weakened, skipped or deleted to hide a defect, and that new tests can fail. The PR description lists the existing tests the branch changed (the first 50, with a count of the rest).
+
+Before fixing findings, the agent prints its plan for each one. It asks you first about any fix that would add a new mechanism, change files the branch hadn't touched, or change how the code behaved before the branch.
+
+To re-review an existing PR that isn't from a fork, give the agent its number or URL. It reviews the PR's own base and head on a temporary branch, and updates the Risk & Review section and label only if you ask.
+
 The details live in the skills in [`.devcontainer/skills`](.devcontainer/skills): `crucible-pr`, `crucible-review` and `crucible-merge-risk`.
+
+To improve the reviewers, ask an agent to look back at recent PRs (30 days by default) with the `improve-crucible-prs` skill. It finds defects that people caught after a PR opened, proposes one reviewer change aimed at the most common kind, and replays past PRs through the reviewers before and after the change. Each replay runs in a sandbox that holds only the PR as it was first reviewed, and grading is blind. It reports whether the change caught more without adding noise, and leaves applying it to you.
 
 ## Playwright Testing
 
@@ -564,7 +588,7 @@ Moodle automatically configures itself based on which Crucible services are runn
 - Gallery (gallery-ui)
 - Blueprint (blueprint-ui)
 - Gameboard (gameboard-ui)
-- RangerAI (chronicle-ui and scenario-builder-ui)
+- RangerAI (chronicle-ui and mission-control-ui)
 
 **Containers** (support prod mode only via boolean flags or Prod array):
 - Moodle (with optional Xdebug - see Moodle Configuration below)
@@ -1352,7 +1376,8 @@ export KEYCLOAK_HOST='172.29.16.1'  # Optional, auto-detected
 This creates:
 - OIDC realm `keycloak-crucible` in Proxmox
 - Three role-based Proxmox groups
-- VM templates (Alpine, TinyCore, Puppy)
+- VM templates (Alpine, TinyCore, Puppy, a Debian 13 Xfce desktop, and a Debian 13 router)
+- Player VMs for Puppy, Alpine, TinyCore and the desktop, on the Admin team
 - TopoMojo, Caster, Player, Alloy resources
 
 ### Proxmox OIDC Login Flow
@@ -1394,4 +1419,4 @@ Three Proxmox groups are created with role-based permissions:
 
 ## Devcontainer CI
 
-A GitHub Actions workflow (`.github/workflows/devcontainer-ci.yml`) builds the dev container on every pull request and on pushes to `main` (amd64 and arm64) using the [`devcontainers/ci`](https://github.com/devcontainers/ci) action, then runs `.devcontainer/ci-verify-tools.sh` inside it to confirm the core developer tools are installed. Repo cloning is skipped in CI via `CRUCIBLE_CI_SKIP_CLONE=1`. Builds on `main` are cached to GHCR so PR runs are faster.
+A GitHub Actions workflow (`.github/workflows/devcontainer-ci.yml`) builds the dev container on every pull request and on pushes to `main` (amd64 and arm64) using the [`devcontainers/ci`](https://github.com/devcontainers/ci) action, then runs `.devcontainer/ci-verify-tools.sh` inside it to confirm the core developer tools are installed and the docker-in-docker daemon starts and runs a container with a published port. Repo cloning is skipped in CI via `CRUCIBLE_CI_SKIP_CLONE=1`. Builds on `main` are cached to GHCR so PR runs are faster.

@@ -1,7 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["summary", "categories", "score", "tier", "minimums_applied"],
+  "required": ["summary", "categories", "score", "tier", "minimums_applied", "high_minimums"],
   "properties": {
     "summary": { "type": "string", "description": "One or two sentences on what drives the risk." },
     "categories": {
@@ -18,7 +18,12 @@
     },
     "score": { "type": "number" },
     "tier": { "type": "string", "enum": ["low", "medium", "high"] },
-    "minimums_applied": { "type": "array", "items": { "type": "string" } }
+    "minimums_applied": { "type": "array", "items": { "type": "string" } },
+    "high_minimums": {
+      "type": "array",
+      "description": "The at-least-high minimums that apply to the change, whether or not they raised the tier.",
+      "items": { "type": "string", "enum": ["auth", "data", "realm"] }
+    }
   },
   "$defs": {
     "category": {

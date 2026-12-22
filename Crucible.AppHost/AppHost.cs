@@ -608,7 +608,12 @@ public static partial class BuilderExtensions
             .WithEnvironment("Terraform__KubernetesJobs__ConfigMaps__0__Name", "caster-certs")
             .WithEnvironment("Terraform__KubernetesJobs__ConfigMaps__0__MountPath", "/usr/local/share/ca-certificates")
             .WithEnvironment("Terraform__EnvironmentVariables__Direct__SSL_CERT_DIR", "/etc/ssl/certs:/usr/local/share/ca-certificates")
-            .WithEnvironment("Terraform__EnvironmentVariables__Direct__TF_CLI_CONFIG_FILE", "/terraform/terraformrc")
+            // The jobs' Terraform CLI configuration (minikube/caster-terraformrc), from a ConfigMap
+            // rather than the shared volume, whose root jobs don't mount.
+            .WithEnvironment("Terraform__KubernetesJobs__ConfigMaps__1__Name", "caster-terraformrc")
+            .WithEnvironment("Terraform__KubernetesJobs__ConfigMaps__1__MountPath", "/etc/caster/terraformrc")
+            .WithEnvironment("Terraform__KubernetesJobs__ConfigMaps__1__SubPath", "terraformrc")
+            .WithEnvironment("Terraform__EnvironmentVariables__Direct__TF_CLI_CONFIG_FILE", "/etc/caster/terraformrc")
             // Draft Designs and Terraform with AI and Ask AI, through Bedrock with the default AWS credentials, which the dev container needs in .devcontainer/.aws
             .WithEnvironment("Ai__Enabled", "true")
             .WithEnvironment("Ai__Region", "us-east-1")
@@ -1170,6 +1175,23 @@ public static partial class BuilderExtensions
             .WithEnvironment("ResourceOwnerAuthorization__Scope", "player player-vm gallery steamfitter cite caster")
             .WithEnvironment("ClientSettings__CasterApiUrl", "http://localhost:4309/")
             .WithEnvironment("ClientSettings__CasterUiUrl", "http://localhost:4310")
+            // AI drafting and Ask AI, through Bedrock with the default AWS credentials, which the dev container needs in .devcontainer/.aws
+            .WithEnvironment("Ai__Enabled", "true")
+            .WithEnvironment("Ai__Region", "us-east-1")
+            .WithEnvironment("Ai__ModelId", "us.anthropic.claude-sonnet-5-5")
+            // news photos in articles: a Stability image model on Bedrock, offered in fewer regions than the text models
+            .WithEnvironment("Ai__ImageModelId", "stability.stable-image-core-v1:1")
+            .WithEnvironment("Ai__ImageRegion", "us-west-2")
+            // prices in US dollars for the AI usage estimate on each MSEL; the key is the model id with every character that is not a letter or digit written as an underscore; the rates are estimates, so check them against Bedrock's pricing
+            .WithEnvironment("Ai__Prices__us_anthropic_claude_sonnet_5_5__InputPerMillion", "2")
+            .WithEnvironment("Ai__Prices__us_anthropic_claude_sonnet_5_5__OutputPerMillion", "10")
+            .WithEnvironment("Ai__Prices__us_anthropic_claude_sonnet_5_5__CacheReadPerMillion", "0.2")
+            .WithEnvironment("Ai__Prices__us_anthropic_claude_sonnet_5_5__CacheWritePerMillion", "2.5")
+            .WithEnvironment("Ai__Prices__stability_stable_image_core_v1_1__PerImage", "0.04")
+            // narration and audio and video injects, voiced by Amazon Polly with the same AWS credentials, which also need polly:SynthesizeSpeech
+            .WithEnvironment("Ai__Speech__Provider", "Polly")
+            .WithEnvironment("Ai__Speech__Region", "us-east-1")
+            .WithEnvironment("Ai__Prices__polly_neural__PerMillionCharacters", "16")
             .WithEnvironment("ResourceOwnerAuthorization__ValidateDiscoveryDocument", "false");
 
         if (IsEnabled(lrsqlMode))
@@ -1531,9 +1553,10 @@ public static partial class BuilderExtensions
     }
 
     /// <summary>
-    /// RangerAI (https://github.com/cmu-sei/rangerai): Chronicle and Scenario Builder, each a .NET API
+    /// RangerAI (https://github.com/cmu-sei/rangerai): Chronicle and Mission Control, each a .NET API
     /// with an Angular UI. Each API uses its own storage configuration (currently SQLite).
-    /// The APIs target net11.0. Launch:RangerAIKeycloak enables sign-in through the crucible realm.
+    /// The APIs target net11.0. Launch:RangerAIKeycloak enables sign-in through the crucible realm,
+    /// for GraySpace (AddGraySpace) too, which starts with them.
     /// </summary>
     public static void AddRangerAI(this IDistributedApplicationBuilder builder, IResourceBuilder<KeycloakResource> keycloak, LaunchOptions options)
     {
@@ -1544,18 +1567,18 @@ public static partial class BuilderExtensions
 
         var rangerSrc = "/mnt/data/crucible/rangerai/src";
 
-        // The UIs' proxy.conf.json files hard-code the API ports (Chronicle :5285, Scenario Builder
-        // :5280), so those stay. Scenario Builder's UI defaults to :4310, which Caster UI already
-        // uses here, so it runs on :4330 and both APIs' app switcher entries (Apps:0) point there.
-        const int scenarioBuilderUiPort = 4330;
-        var scenarioBuilderUiUrl = $"http://localhost:{scenarioBuilderUiPort}";
+        // The UIs' dev proxies default to the API ports (Chronicle :5285, Mission Control :5280),
+        // so those stay. Mission Control's UI defaults to :4310, which Caster UI already uses
+        // here, so it runs on :4330 and both APIs' app switcher entries (Apps:0) point there.
+        const int missionControlUiPort = 4330;
+        var missionControlUiUrl = $"http://localhost:{missionControlUiPort}";
 
         // The repo has no launchSettings.json, so the endpoints and environment are set here.
         var chronicleApi = builder.AddDotnetProject("chronicle-api", $"{rangerSrc}/chronicle/Chronicle.Api/Chronicle.Api.csproj")
             .WithTags("rangerai", "api")
             .WithHttpEndpoint(port: 5285, isProxied: false)
             .WithEnvironment("ASPNETCORE_ENVIRONMENT", "Development")
-            .WithEnvironment("Apps__0__Url", scenarioBuilderUiUrl)
+            .WithEnvironment("Apps__0__Url", missionControlUiUrl)
             .WithHttpHealthCheck("/health")
             .WithUrl("/swagger", "Chronicle Swagger UI");
 
@@ -1564,45 +1587,287 @@ public static partial class BuilderExtensions
             .WithUrlForEndpoint("http", url => url.DisplayText = "Chronicle UI")
             .WaitFor(chronicleApi);
 
-        var scenarioBuilderApi = builder.AddDotnetProject("scenario-builder-api", $"{rangerSrc}/scenario-builder/api/ScenarioBuilder.Api/ScenarioBuilder.Api.csproj")
+        var missionControlApi = builder.AddDotnetProject("mission-control-api", $"{rangerSrc}/mission-control/api/MissionControl.Api/MissionControl.Api.csproj")
             .WithTags("rangerai", "api")
-            .WithUrl("/swagger", "Scenario Builder Swagger UI")
+            .WithUrl("/swagger", "Mission Control Swagger UI")
             .WithHttpEndpoint(port: 5280, isProxied: false)
             .WithEnvironment("ASPNETCORE_ENVIRONMENT", "Development")
-            .WithEnvironment("Apps__0__Url", scenarioBuilderUiUrl)
+            .WithEnvironment("Apps__0__Url", missionControlUiUrl)
             .WithHttpHealthCheck("/api/version");
 
         // Both prestart and prebuild bundle the agent using its locked development dependencies.
-        var scenarioBuilderAgentInstall = builder.AddExecutable("scenario-builder-agent-install", "npm",
-            $"{rangerSrc}/scenario-builder/agent", "ci", "--include=dev")
+        var missionControlAgentInstall = builder.AddExecutable("mission-control-agent-install", "npm",
+            $"{rangerSrc}/mission-control/agent", "ci", "--include=dev")
             .WithTags("rangerai", "tooling");
 
-        var scenarioBuilderUi = builder.AddRangerUI("scenario-builder-ui", $"{rangerSrc}/scenario-builder/ui", scenarioBuilderUiPort, uiMode)
-            .WithUrlForEndpoint("http", url => url.DisplayText = "Scenario Builder UI")
-            .WaitForCompletion(scenarioBuilderAgentInstall)
-            .WaitFor(scenarioBuilderApi);
+        var missionControlUi = builder.AddRangerUI("mission-control-ui", $"{rangerSrc}/mission-control/ui", missionControlUiPort, uiMode)
+            .WithUrlForEndpoint("http", url => url.DisplayText = "Mission Control UI")
+            .WaitForCompletion(missionControlAgentInstall)
+            .WaitFor(missionControlApi);
 
         if (options.RangerAIKeycloak)
         {
             ConfigureRangerAIKeycloak(chronicleApi, keycloak, "chronicle");
-            ConfigureRangerAIKeycloak(scenarioBuilderApi, keycloak, "scenario-builder");
-            scenarioBuilderApi
-                .WithEnvironment("Admins__0", "admin")
+            ConfigureRangerAIKeycloak(missionControlApi, keycloak, "mission-control");
+            // Administrators come from the realm's Administrator role (admin/admin has it).
+            missionControlApi
                 // Development service account in crucible-realm.json, used when publishing a scenario.
-                .WithEnvironment("Chronicle__Token__ClientId", "scenario-builder.service")
+                .WithEnvironment("Chronicle__Token__ClientId", "mission-control.service")
                 .WithEnvironment("Chronicle__Token__ClientSecret", "f1d58ac0e58a3ab290d22ecd064a54dd");
             chronicleUi.WaitFor(keycloak);
-            scenarioBuilderUi.WaitFor(keycloak);
+            missionControlUi.WaitFor(keycloak);
+        }
+
+        if (builder.AddGraySpace(start: IsEnabled(rangerMode), missionControlUiUrl, keycloak, options.RangerAIKeycloak))
+        {
+            // The app switchers' GraySpace entry (Apps:1) defaults to a deployed GraySpace's address.
+            chronicleApi.WithEnvironment("Apps__1__Url", GraySpaceUiUrl);
+            missionControlApi.WithEnvironment("Apps__1__Url", GraySpaceUiUrl);
         }
 
         if (!IsEnabled(rangerMode))
         {
             chronicleApi.WithExplicitStart();
             chronicleUi.WithExplicitStart();
-            scenarioBuilderApi.WithExplicitStart();
-            scenarioBuilderAgentInstall.WithExplicitStart();
-            scenarioBuilderUi.WithExplicitStart();
+            missionControlApi.WithExplicitStart();
+            missionControlAgentInstall.WithExplicitStart();
+            missionControlUi.WithExplicitStart();
         }
+    }
+
+    // The crucible realm, as the RangerAI apps and GraySpace reach it
+    private const string CrucibleRealmUrl = "https://localhost:8443/realms/crucible";
+
+    private const int GraySpaceUiPort = 3000;
+    private const string GraySpaceUiUrl = "http://localhost:3000";
+
+    /// <summary>
+    /// GraySpace (https://github.com/cmu-sei/grayspace), part of the RangerAI profiles: its control plane
+    /// (FastAPI) and React UI in simulated mode, as the simulated profile of the repo's own AppHost
+    /// (aspire/GraySpace.AppHost) runs them, with no Proxmox: every guest of the topology reports as
+    /// running, and Prometheus scrapes simulated router metrics. Generated config and data go where that
+    /// AppHost keeps them (aspire/.data, git-ignored), and Prometheus is downloaded once into
+    /// ~/.cache/grayspace-dev. With Launch:RangerAIKeycloak, people sign in through the crucible realm
+    /// (grayspace.ui; Swagger UI grayspace.api) and their realm roles give their GraySpace role:
+    /// Administrator is admin (user admin), Content Developer builder (contentdev), others user (user1).
+    /// Without it, GraySpace's own accounts: admin, builder and user, password grayspace-dev.
+    /// The UI is always the development server, whichever UI mode RangerAI's own UIs run in.
+    /// </summary>
+    /// <returns>False when GraySpace was left out: no checkout, or its data directory can't be written.</returns>
+    private static bool AddGraySpace(this IDistributedApplicationBuilder builder, bool start, string missionControlUiUrl,
+        IResourceBuilder<KeycloakResource> keycloak, bool useKeycloak)
+    {
+        const string root = "/mnt/data/crucible/grayspace";
+
+        if (!Directory.Exists(root))
+        {
+            Console.WriteLine($"GraySpace: {root} not found (scripts/clone-repos.sh clones it); skipping.");
+            return false;
+        }
+
+        // GraySpace's own ports, except the API: its :8000 is the Docs container's here.
+        const int apiPort = 8010;
+        const int prometheusPort = 9090;
+        const int routerMetricsPort = 9342;
+        var apiUrl = $"http://localhost:{apiPort}";
+        const string uiUrl = GraySpaceUiUrl;
+        var prometheusUrl = $"http://localhost:{prometheusPort}";
+        var apiWsUrl = $"ws://localhost:{apiPort}";
+
+        var backend = $"{root}/grayspace-web/backend";
+        var data = $"{root}/aspire/.data";
+        var cache = Environment.GetEnvironmentVariable("GRAYSPACE_DEV_CACHE")
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "grayspace-dev");
+
+        // The topology the simulated deployments show: the one task parse made, else the golden fixture.
+        var tfvars = $"{root}/terraform/terraform.tfvars.json";
+        if (!File.Exists(tfvars))
+            tfvars = $"{root}/tests/golden/tfvars-full.json";
+
+        // The first deployment's stopped guests are the ones router-metrics fails.
+        var stoppedFile = $"{data}/backend/dev-simulation-stopped.json";
+        // The simulator labels every series with instance="<router>", which honor_labels keeps.
+        var prometheusConfig = $"{data}/prometheus/prometheus.yml";
+        try
+        {
+            Directory.CreateDirectory($"{data}/backend");
+            Directory.CreateDirectory($"{data}/deployments");
+            Directory.CreateDirectory($"{data}/prometheus/data");
+
+            File.WriteAllText(prometheusConfig, $"""
+                # Generated by the Crucible AppHost (AddGraySpace).
+                global:
+                  scrape_interval: 5s
+                  evaluation_interval: 5s
+                scrape_configs:
+                  - job_name: prometheus
+                    static_configs:
+                      - targets: ["localhost:{prometheusPort}"]
+                  - job_name: frr
+                    honor_labels: true
+                    metrics_path: /metrics/frr
+                    static_configs:
+                      - targets: ["localhost:{routerMetricsPort}"]
+                  - job_name: node
+                    honor_labels: true
+                    metrics_path: /metrics/node
+                    static_configs:
+                      - targets: ["localhost:{routerMetricsPort}"]
+
+                """);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine($"GraySpace: can't write {data} ({e.Message}); skipping.");
+            return false;
+        }
+
+        // Creates grayspace-web/backend/.venv with a Python the pinned pydantic supports (3.10-3.13).
+        var backendVenv = builder.AddExecutable("grayspace-backend-venv", "bash", root, $"{root}/scripts/backend-venv.sh")
+            .WithTags("grayspace", "tooling");
+
+        var routerMetrics = builder.AddExecutable("grayspace-router-metrics", "python3", $"{root}/aspire/simulator", "router_metrics.py")
+            .WithTags("grayspace", "service")
+            .WithHttpEndpoint(port: routerMetricsPort, env: "PORT", isProxied: false)
+            .WithEnvironment("TFVARS", tfvars)
+            .WithEnvironment("STATE_FILE", stoppedFile)
+            .WithEnvironment("PYTHONUNBUFFERED", "1")
+            .WithEnvironment("SIM_QUIET", "1")
+            .WithHttpHealthCheck("/status")
+            .WithHttpCommand("/reset", "Reset simulated network", commandOptions: new() { Method = HttpMethod.Post, IconName = "ArrowReset" })
+            .WithUrls(context => context.Urls.Add(new() { Url = $"http://localhost:{routerMetricsPort}/status", DisplayText = "Status" }));
+
+        const string prometheusVersion = "3.6.0";
+        var prometheusInstall = builder.AddExecutable("grayspace-prometheus-install", "bash", root,
+            $"{root}/aspire/scripts/install-tool.sh", "prometheus", prometheusVersion)
+            .WithTags("grayspace", "tooling");
+
+        var prometheus = builder.AddExecutable("grayspace-prometheus", $"{cache}/prometheus-{prometheusVersion}/prometheus", $"{data}/prometheus",
+                $"--config.file={prometheusConfig}",
+                $"--storage.tsdb.path={data}/prometheus/data",
+                "--storage.tsdb.retention.time=1d",
+                $"--web.listen-address=0.0.0.0:{prometheusPort}")
+            .WithTags("grayspace", "service")
+            .WithHttpEndpoint(port: prometheusPort, isProxied: false)
+            .WithHttpHealthCheck("/-/ready")
+            .WaitForCompletion(prometheusInstall)
+            .WaitFor(routerMetrics);
+
+        var token = builder.AddParameter("grayspace-api-token", "dev-token", secret: true);
+        var apps = System.Text.Json.JsonSerializer.Serialize(new object[]
+        {
+            new { Id = "mission-control", Name = "Mission Control", Url = missionControlUiUrl },
+            new { Id = "grayspace", Name = "GraySpace", Url = uiUrl },
+            new { Id = "chronicle", Name = "Chronicle", Url = "http://localhost:4320" },
+            new { Id = "ghosts", Name = "GHOSTS" },
+        });
+
+        var api = builder.AddUvicornApp("grayspace-api", backend, "control.main:app")
+            .WithTags("grayspace", "api")
+            .WithVirtualEnvironment(".venv", createIfNotExists: false)
+            // grayspace-backend-venv installs the requirements
+            .WithPip(install: false)
+            // Plain HTTP, as nginx serves the backend in a deployment; the UI proxies to it.
+            .WithoutHttpsCertificate()
+            .WithEndpoint("http", e =>
+            {
+                e.UriScheme = "http";
+                e.Port = apiPort;
+                e.TargetPort = apiPort;
+                e.IsProxied = false;
+            })
+            .WithHttpHealthCheck("/health")
+            .WithUrls(context =>
+            {
+                context.Urls.Add(new() { Url = $"{apiUrl}/control/docs", DisplayText = "GraySpace Swagger UI" });
+            })
+            .WaitForCompletion(backendVenv)
+            .WaitFor(prometheus)
+            .WithEnvironment("PYTHONUNBUFFERED", "1")
+            .WithEnvironment("GRAYSPACE_SOURCE_PATH", root)
+            // Workers inherit it
+            .WithEnvironment("STATE_POLL_INTERVAL", "5")
+            .WithEnvironment("GRAYSPACE_CORS_ORIGINS", uiUrl)
+            .WithEnvironment("GRAYSPACE_SIMULATE", "true")
+            .WithEnvironment("GRAYSPACE_SIMULATE_TFVARS", tfvars)
+            .WithEnvironment("GRAYSPACE_SIMULATE_STATE_FILE", stoppedFile)
+            .WithEnvironment("GRAYSPACE_BOOTSTRAP_DEPLOYMENTS", "dev,dev2")
+            .WithEnvironment("GRAYSPACE_DEPLOYMENTS_PATH", $"{data}/deployments")
+            .WithEnvironment("PROMETHEUS_URL", prometheusUrl)
+            .WithEnvironment("GRAYSPACE_API_TOKEN", token)
+            // The header's app switcher, with the ports the apps have here
+            .WithEnvironment("GRAYSPACE_APPS", apps);
+
+        // The CRA dev server. /api goes through src/setupProxy.js; the dev server keeps /ws for hot
+        // reload, so the app's websockets go to the API directly.
+        var ui = builder.AddJavaScriptApp("grayspace-ui", $"{root}/grayspace-web/frontend", "start")
+            .WithNpm(install: true)
+            .WithTags("grayspace", "ui")
+            .WithUrlForEndpoint("http", url => url.DisplayText = "GraySpace UI")
+            .WithHttpEndpoint(port: GraySpaceUiPort, env: "PORT", isProxied: false)
+            .WithHttpHealthCheck()
+            .WithEnvironment("GRAYSPACE_API_URL", apiUrl)
+            .WithEnvironment("REACT_APP_WS_URL", apiWsUrl)
+            .WithEnvironment("BROWSER", "none")
+            .WaitFor(api);
+
+        // Keycloak sign-in was added to GraySpace later (grayspace#18); an older checkout doesn't have it.
+        var oidcSupported = File.Exists($"{backend}/control/oidc.py");
+        if (useKeycloak && oidcSupported)
+        {
+            // Keycloak serves the ASP.NET dev certificate. Python finds the system store's other
+            // CN=localhost certificate (crucible-dev) first, so GraySpace reads this one directly.
+            var caBundle = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".aspnet", "dev-certs", "trust");
+            if (!Directory.Exists(caBundle))
+                Console.WriteLine($"GraySpace: {caBundle} not found, so Keycloak sign-in will fail to verify the realm's "
+                    + "certificate. Run `dotnet dev-certs https --trust` (postcreate.sh does this in the dev container).");
+            // Sign-in goes through the UI's origin (its /api proxy), so Keycloak returns there
+            api.WaitFor(keycloak)
+                .WithEnvironment("GRAYSPACE_AUTH_PROVIDERS", "oidc")
+                .WithEnvironment("GRAYSPACE_OIDC_AUTHORITY", CrucibleRealmUrl)
+                .WithEnvironment("GRAYSPACE_OIDC_CLIENT_ID", "grayspace.ui")
+                .WithEnvironment("GRAYSPACE_OIDC_SWAGGER_CLIENT_ID", "grayspace.api")
+                .WithEnvironment("GRAYSPACE_OIDC_AUDIENCE", "grayspace")
+                .WithEnvironment("GRAYSPACE_OIDC_CA_BUNDLE", caBundle)
+                .WithEnvironment("GRAYSPACE_PUBLIC_URL", uiUrl)
+                // Names the owner of the dev/dev2 bootstrap deployments so a fresh, Keycloak-first start gives
+                // them to "admin" rather than no one. With local accounts off this creates no local account.
+                .WithEnvironment("GRAYSPACE_BOOTSTRAP_ADMIN", "admin")
+                // On a run after the plain profile, the local admin owns dev and dev2; the Keycloak admin
+                // (also "admin") takes that account over instead of getting a fresh, empty one.
+                .WithEnvironment("GRAYSPACE_OIDC_ADOPT_LOCAL", "true");
+            ui.WaitFor(keycloak);
+        }
+        else
+        {
+            if (useKeycloak)
+                Console.WriteLine("GraySpace: this checkout predates Keycloak sign-in (grayspace#18); "
+                    + $"update it (git -C {root} pull) for SSO. Using local seed accounts for now.");
+            api.WithEnvironment("GRAYSPACE_SEED_USERS", "admin:admin,builder:builder,user:user")
+                .WithEnvironment("GRAYSPACE_SEED_PASSWORD", "grayspace-dev");
+        }
+
+        var uiInstaller = builder.Resources.OfType<JavaScriptInstallerResource>()
+            .FirstOrDefault(r => r.Name == "grayspace-ui-installer");
+        if (uiInstaller != null)
+        {
+            var installer = builder.CreateResourceBuilder(uiInstaller).WithTags("grayspace", "tooling");
+            if (!start)
+                installer.WithExplicitStart();
+        }
+
+        if (!start)
+        {
+            backendVenv.WithExplicitStart();
+            routerMetrics.WithExplicitStart();
+            prometheusInstall.WithExplicitStart();
+            prometheus.WithExplicitStart();
+            api.WithExplicitStart();
+            ui.WithExplicitStart();
+        }
+
+        return true;
     }
 
     private static IResourceBuilder<ExecutableResource> AddRangerUI(this IDistributedApplicationBuilder builder,
@@ -1642,7 +1907,7 @@ public static partial class BuilderExtensions
     /// </summary>
     private static void ConfigureRangerAIKeycloak(IResourceBuilder<DotnetProjectResource> api, IResourceBuilder<KeycloakResource> keycloak, string audience)
     {
-        const string realm = "https://localhost:8443/realms/crucible";
+        const string realm = CrucibleRealmUrl;
 
         api.WaitFor(keycloak)
             .WithEnvironment("Authorization__Authority", realm)

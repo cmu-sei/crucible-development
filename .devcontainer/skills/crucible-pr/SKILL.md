@@ -1,6 +1,6 @@
 ---
 name: crucible-pr
-description: Open a reviewed pull request for Crucible work. Use whenever the user asks to open, create, put up, raise or draft a PR, or to get a branch ready for review, in any Crucible repo (the cmu-sei app repos under /mnt/data/crucible, or crucible-development), even if they don't mention review or the description. Also use to refresh an existing PR's description after new commits, for PRs stacked on another PR's branch, and for the same change across several repos.
+description: Open a reviewed pull request for Crucible work. Use whenever the user asks to open, create, put up, raise or draft a PR, or to get a branch ready for review, in any Crucible repo (the cmu-sei app repos under /mnt/data/crucible, or crucible-development), even if they don't mention review or the description. Also use to run this review on an existing PR given by number or URL and update its Risk & Review, to refresh an existing PR's description after new commits, for PRs stacked on another PR's branch, and for the same change across several repos.
 ---
 
 # Crucible PR
@@ -25,8 +25,9 @@ Run each step with `review.sh run <profile> <lens> <repo> <base>..<head> <task-f
 1. **Simplify** (tier `simplify`, lens `simplify`). Apply or decline each suggestion, and record it with `record.sh dispose`. If there's an `approach` finding, rework the change or decline with a reason. A rework starts this step again, so you don't polish code that's about to be replaced.
 2. **Risk** (tier `risk`, lens `risk`). Add the tests that ran at the tip, and their results, to the task file. The scorer's tier picks the reviewers. Its Verification gaps are recorded as findings (`verification-1`, ...): add the missing tests in step 4, or decline a gap with the reason it can't be tested here.
 3. **Review** (the scored tier: `low`, `medium` or `high`; lens `review`). When there are two reviewers, run them in parallel.
-4. **Fix.** Check each finding against the code before changing anything. Then fix it, committing the fix, or decline it with a technical reason. Record each one with `record.sh dispose <run-dir> <id> fixed <commit>` or `declined "<reason>"`. A reasoned decline is final.
-5. **Re-check.** At medium and high risk, resume each reviewer with `review.sh resume <run-dir> <prompt-file>`. The prompt lists the dispositions and fix commits, and asks the reviewer to confirm each fix and flag anything new. Tell it that declined findings, with their reasons, are settled, so it doesn't raise them again. Record the re-check with pass `recheck`, and handle its findings the same way. After 3 rounds, stop and ask the user whether to keep going, decline what's left with reasons, or open the PR themselves.
+4. **Fix.** Check each finding against the code before changing anything. Then print your plan to the user, one line per finding: fix (and how), decline (and why), or ask. Ask instead of fixing when the fix would add a new mechanism (a class, table, setting or endpoint), change a file the branch hadn't changed, or change how the code behaved before this branch: tell the user the finding, the fix and its rough size, and the alternatives (decline it as a known limit, or leave it for a follow-up PR). Make the other fixes, then wait for the user's answer before writing any of those.
+   Commit each fix, or decline the finding with a technical reason. Record each one with `record.sh dispose <run-dir> <id> fixed <commit>` or `declined "<reason>"`. A reasoned decline is final.
+5. **Re-check.** At medium and high risk, re-check unless every commit since a reviewer last looked fixes a minor or nit finding. At any risk, re-check when those commits changed a test file. Resume each reviewer with `review.sh resume <run-dir> <prompt-file>`. The prompt lists the dispositions, the fix commits, and the test files they changed (`record.sh test-changes <commit the reviewer last saw>`). It asks the reviewer to confirm each fix, to check each of those test changes with the review's Test changes rules, and to flag anything new. Tell it that declined findings, with their reasons, are settled, so it doesn't raise them again. Record the re-check with pass `recheck`, and handle its findings the same way. After 3 rounds, stop and ask the user whether to keep going, decline what's left with reasons, or open the PR themselves.
 6. **Final check.**
    - Run the relevant tests at the final HEAD unless they already ran at this commit, and record each run with `record.sh tests`.
    - If the code or the test evidence changed since the scorer ran, resume it with the new test results and any fix commits, and record it as pass `risk`. The latest score is the one shown in the PR, and only its gaps need a disposition.
@@ -37,7 +38,7 @@ Run each step with `review.sh run <profile> <lens> <repo> <base>..<head> <task-f
 
 Write from what you know from doing the work: why it was needed, what the user asked for, the decisions made, and approaches that were ruled out. Use the diff against the base to confirm what the code ends up as.
 
-Follow [assets/template.md](assets/template.md) for the sections, what counts as a breaking change or an API change, and the writing rules. `record.sh summary` prints the Risk & review section; place it where the template shows. The risk label carries the tier everywhere else, so there's no separate risk line.
+Follow [assets/template.md](assets/template.md) for the sections, what counts as a breaking change or an API change, and the writing rules. `record.sh summary` prints the Risk & Review section; place it where the template shows. The risk label carries the tier everywhere else, so there's no separate risk line.
 
 These repos are public. Don't reference internal or private material.
 
@@ -50,14 +51,7 @@ gh pr create --draft --repo <owner/name> --base <base> --head <head> \
   --title "<title>" --body-file <file>
 ```
 
-Add the risk label, creating it if the repo doesn't have it yet:
-
-```bash
-gh label create risk:<tier> --repo <owner/name> --color <0e8a16|fbca04|d93f0b> 2>/dev/null || true
-gh pr edit <number> --repo <owner/name> --add-label risk:<tier>
-```
-
-The colors are green for low, yellow for medium and red for high. Then report the PR URL, the risk tier and its main gaps, and each finding with what was done: fixed (with the commit) or declined (with the reason). Take them from the review record (`record.sh path`), not from memory.
+Add the risk labels with `record.sh label <number>`. It adds `risk:<tier>` from the latest score. A high PR also gets a `risk-reason:` label for each area minimum that applies (`auth`, `data` or `realm`), or `risk-reason:score` when only the ratings made it high. It creates labels the repo doesn't have yet and removes stale `risk:` and `risk-reason:` labels. Then report the PR URL, the risk tier and its main gaps, and each finding with what was done: fixed (with the commit) or declined (with the reason). Take them from the review record (`record.sh path`), not from memory.
 
 **Stacked PRs:** review and open each layer this way, with its parent branch as `--base`. Once every layer has a PR, link them, bottom first, using PR numbers:
 
@@ -67,6 +61,10 @@ gh stack link <bottom-pr> <next-pr> ...
 
 Use PR numbers, not branch names: given a branch, `gh stack link` creates an unreviewed PR for it. For the same reason, don't use `gh stack submit`.
 
+## Existing PRs
+
+When the user asks for this flow on an existing PR by number or URL (re-review it, refresh its Risk & Review, fix what the review finds), read [references/existing-prs.md](references/existing-prs.md).
+
 ## Keep it current
 
-When later commits change what the description says, rewrite the template's sections and keep any section a person added, such as a walkthrough video or screenshots. Update it with `gh pr edit <number> --repo <owner/name> --body-file <file>`. Update the title too if the outcome changed. New commits aren't reviewed yet, so add ", later commits not reviewed" after the commit in the Risk & review header.
+When later commits change what the description says, rewrite the template's sections and keep any section a person added, such as a walkthrough video or screenshots. Update it with `gh pr edit <number> --repo <owner/name> --body-file <file>`. Update the title too if the outcome changed. New commits aren't reviewed yet, so add ", later commits not reviewed" after the commit in the Risk & Review header. To review them, follow [references/existing-prs.md](references/existing-prs.md).

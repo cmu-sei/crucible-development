@@ -43,11 +43,17 @@ api_read_conf() {
 }
 
 api_placeholders() {
-    local file value marker pattern='<[^>]+>'
+    local file value line marker pattern='<[^>]+>' commented='^[[:space:]]*#[[:space:]]*[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*=(.*)$'
+    local -a values
     API_PLACEHOLDERS=()
     for file in "$API_CONFIG_ROOT"/templates/*/*.conf.template; do
         api_read_conf "$file"
-        for value in "${API_CONF_VALUES[@]}"; do
+        values=("${API_CONF_VALUES[@]}")
+        # Commented KEY=<marker> examples count too: a user who uncomments one and forgets the value must be caught.
+        while IFS= read -r line || [[ -n $line ]]; do
+            [[ $line =~ $commented ]] && values+=("${BASH_REMATCH[1]}")
+        done < "$file"
+        for value in "${values[@]}"; do
             while [[ $value =~ $pattern ]]; do
                 marker=${BASH_REMATCH[0]}
                 API_PLACEHOLDERS["$marker"]=1
@@ -249,7 +255,7 @@ api_configure() {
         printf 'Existing profile: %s\n' "$directory"
         api_choose 'Keep files or regenerate from templates (backs up existing files)' keep keep regenerate cancel
         case $API_ANSWER in
-            keep) api_toggle "$profile"; return ;;
+            keep) [[ -n ${API_NO_TOGGLE:-} ]] || api_toggle "$profile"; return ;;
             cancel) api_die 'Setup cancelled; existing files were kept.' ;;
             regenerate) regenerate=true ;;
         esac
@@ -269,10 +275,11 @@ api_configure() {
         API_REPLACEMENTS['<iso-storage>']=$API_ANSWER
     else
         api_prompt 'vCenter host (hostname or IP only)' '' false host; host=$API_ANSWER
-        api_prompt 'vCenter username' administrator@vsphere.local; username=$API_ANSWER
+        api_prompt 'vCenter username' "${API_DEFAULT_VC_USER-administrator@vsphere.local}"; username=$API_ANSWER
         api_prompt 'vCenter password' '' true; password=$API_ANSWER
-        api_prompt 'Datastore name' datastore1 false datastore; datastore=$API_ANSWER
-        api_prompt 'Pool path (Datacenter/Cluster[/ResourcePool])' Datacenter/Cluster false pool; pool=$API_ANSWER
+        api_prompt 'Datastore name' "${API_DEFAULT_DATASTORE:-datastore1}" false datastore; datastore=$API_ANSWER
+        api_prompt 'Pool path (Datacenter/Cluster[/ResourcePool])' "${API_DEFAULT_POOL:-Datacenter/Cluster}" false pool; pool=$API_ANSWER
+        API_LAST_POOL=$pool
         remainder=${pool#*/}
         API_REPLACEMENTS=(
             ['<vcenter-host>']="$host" ['<username>']="$username" ['<password>']="$password"
@@ -282,11 +289,55 @@ api_configure() {
         if [[ $remainder == */* ]]; then API_REPLACEMENTS['<resource-pool>']=${remainder#*/}; fi
     fi
     api_initialize "$template" "$profile" "$regenerate"
-    api_toggle "$profile"
+    [[ -n ${API_NO_TOGGLE:-} ]] || api_toggle "$profile"
     printf 'Advanced settings can be edited in %s/*.conf.\n' "$directory"
     if [[ $template == vsphere ]]; then
         printf 'ISO uploads use /mnt/isos. Ensure the matching NFS mount is available, or edit the upload settings.\n'
     fi
+}
+
+# A shared VMware SDDC: the vSphere setup with the sandbox's defaults, then setup-crucible-sddc.sh profile, which
+# writes the settings derived from the developer id (TopoMojo tenant, pool, stores) and the console proxy. Those live
+# in that script, next to the preflight checks that enforce them.
+api_configure_sddc() {
+    local profile=$1 id=${SDDC_DEV_ID:-} pool default
+    api_name "$profile" && [[ $profile != remove ]] || api_die 'Invalid or reserved profile name.'
+    while true; do
+        api_ask 'Developer id (your initials, 2-4 lowercase letters; every sandbox name carries it)' "$id" false
+        [[ $API_ANSWER =~ ^[a-z]{2,4}$ ]] && break
+        printf 'Enter 2-4 lowercase letters.\n'
+    done
+    id=$API_ANSWER
+    # the sandbox pool comes from setup-crucible-sddc.sh, so the two scripts can't disagree on it
+    default=$(sed -n 's/^DEFAULT_SDDC_POOL="\(.*\)"$/\1/p' "$API_SCRIPT_DIR/setup-crucible-sddc.sh")
+    [[ -n $default ]] || api_die 'Could not read DEFAULT_SDDC_POOL from setup-crucible-sddc.sh.'
+    # your own login, not a shared admin. The profile is selected only once the sandbox settings are written, so a
+    # failure here never leaves a selected profile that points at the shared TopoMojo tenant and stores.
+    API_LAST_POOL=''
+    API_NO_TOGGLE=1 API_DEFAULT_VC_USER='' API_DEFAULT_DATASTORE=WorkloadDatastore \
+        API_DEFAULT_POOL=${SDDC_POOL:-$default} api_configure vsphere "$profile"
+    # the pool typed now, else SDDC_POOL, else the one a kept profile already has, else the default
+    pool=${API_LAST_POOL:-${SDDC_POOL:-}}
+    if [[ -z $pool ]]; then
+        # the same parser the AppHost's reader matches: keys are case-insensitive and may have spaces around =
+        if [[ -f $API_CONFIG_ROOT/local/$profile/topomojo.conf ]]; then
+            api_read_conf "$API_CONFIG_ROOT/local/$profile/topomojo.conf"
+            pool=${API_CONF_VALUES[pod__poolpath]-}
+        fi
+        [[ -n $pool && $pool != *'<'* ]] || pool=$default
+    fi
+    if ! SDDC_DEV_ID=$id SDDC_POOL=$pool bash "$API_SCRIPT_DIR/setup-crucible-sddc.sh" profile "$profile"; then
+        # A regenerated profile may already be selected, and now lacks its sandbox settings: stop the AppHost from
+        # loading it until profile succeeds.
+        if api_settings profiles | jq -e --arg p "$profile" '.profile == $p or any(.apps[]; . == $p)' >/dev/null; then
+            api_toggle remove
+            printf 'API profiles are disabled, because %s was selected and lacks its sandbox settings.\n' "$profile"
+        fi
+        api_die "The SDDC settings were not all written, and the profile is not selected; fix the error above, then run: SDDC_DEV_ID=$id SDDC_POOL=$pool ./scripts/setup-crucible-sddc.sh profile $profile, then select it with ./scripts/configure-hypervisors.sh"
+    fi
+    api_toggle "$profile"
+    # setup-crucible-sddc.sh reads the pool from SDDC_POOL, not the profile
+    [[ $pool == "$default" ]] || printf 'Your pool is not the default: export SDDC_POOL=%s before every setup-crucible-sddc.sh run.\n' "$pool"
 }
 
 api_menu() {
@@ -304,9 +355,9 @@ api_menu() {
             api_choose Profile '' "${profiles[@]}"
             api_toggle "$API_ANSWER"; return ;;
     esac
-    api_choose Backend proxmox proxmox vsphere; template=$API_ANSWER
+    api_choose Backend proxmox proxmox vsphere sddc; template=$API_ANSWER
     api_prompt 'Profile name' "$template" false name
-    api_configure "$template" "$API_ANSWER"
+    if [[ $template == sddc ]]; then api_configure_sddc "$API_ANSWER"; else api_configure "$template" "$API_ANSWER"; fi
 }
 
 api_config_main() (
@@ -329,8 +380,9 @@ api_config_main() (
             case $action in
                 '') api_terminal; api_menu ;;
                 help|--help)
-                    printf 'Usage: configure-hypervisors.sh [proxmox|vsphere [--profile NAME]] | list | init TEMPLATE [--profile NAME]\n'
-                    printf 'Without arguments, opens a menu. Guided setup fills templates and selects the profile.\n' ;;
+                    printf 'Usage: configure-hypervisors.sh [proxmox|vsphere|sddc [--profile NAME]] | list | init TEMPLATE [--profile NAME]\n'
+                    printf 'Without arguments, opens a menu. Guided setup fills templates and selects the profile.\n'
+                    printf 'sddc is vsphere on a shared VMware SDDC: it also writes your sandbox settings (setup-crucible-sddc.sh profile).\n' ;;
                 list)
                     (($# == 0)) || api_die 'Use list without additional arguments.'
                     for file in "$API_CONFIG_ROOT/templates"/*/; do basename "$file"; done ;;
@@ -343,6 +395,10 @@ api_config_main() (
                     (($# == 0 || $# == 2)) || api_die 'Use BACKEND [--profile NAME].'
                     if (($# == 2)); then [[ $1 == --profile ]] || api_die 'Expected --profile NAME.'; fi
                     api_terminal; api_configure "$action" "${2:-$action}" ;;
+                sddc)
+                    (($# == 0 || $# == 2)) || api_die 'Use sddc [--profile NAME].'
+                    if (($# == 2)); then [[ $1 == --profile ]] || api_die 'Expected --profile NAME.'; fi
+                    api_terminal; api_configure_sddc "${2:-sddc}" ;;
                 *) api_die 'Unknown setup command. Run configure-hypervisors.sh --help.' ;;
             esac ;;
         toggle)
